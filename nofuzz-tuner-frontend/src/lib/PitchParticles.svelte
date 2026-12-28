@@ -202,7 +202,7 @@
   
     onDestroy(() => {
       running = false;
-      window.removeEventListener('resize', resize);
+      if (typeof window !== "undefined") window.removeEventListener('resize', resize);
     });
   
     /* -------------------- reactive reallocations ----------------------- */

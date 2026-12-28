@@ -269,7 +269,7 @@
 	
 	// Variables
 	const buildVersion =
-		PUBLIC.PUBLIC_BUILD_VERSION
+		(browser ? PUBLIC.PUBLIC_BUILD_VERSION : undefined)
 		?? `dev-${new Date().toISOString()}`;
 	const isDev = buildVersion.startsWith('dev-');
 	let devUpdateTimer: any = null;
@@ -301,8 +301,17 @@
 	const fftBlockSizeMultiplier = 4;
 	const detectionHop = 1024;
 
-	export let tuning: string = TUNINGS[0].id;
-	let instrumentPreset: InstrumentPresetType = 'acoustic';
+	import { guides, origin } from '$lib/guides';
+	import type { PageData } from './$types';
+	export let data: PageData;
+	const guide = data.guide;
+	const notes = TUNINGS.find(t => t.id === guide.id)!.note_names.join(' · ');
+	const title = guide.heading + ' | No-Fuzz';
+	const description = guide.slug
+		? `${guide.heading} for ${notes}. ${guide.tip}`
+		: 'Tune guitar, bass or ukulele with your microphone. Free online tuner with standard and alternate tunings, no ads or signup. Audio stays on your device.';
+	let tuning = guide.id;
+	let instrumentPreset: InstrumentPresetType = guide.preset;
 
 	// Detection quality feedback
 	let lastConfidence: number = 0;
@@ -406,7 +415,7 @@
 		ctx_dynamic.clearRect(0, 0, canvas_dynamic.width, canvas_dynamic.height);
 	}
 	
-	const DPR = window.devicePixelRatio || 1;
+	const DPR = browser ? window.devicePixelRatio || 1 : 1;
 	const radius = 200 * DPR;
 
 	function drawScale() {
@@ -975,7 +984,7 @@
 
 	async function loadWasm() {
 		if (!browser) return;
-		const pkg = await import('../lib/no_fuzz_tuner/pkg/nofuzz_tuner_lib.js');
+		const pkg = await import('$lib/no_fuzz_tuner/pkg/nofuzz_tuner_lib.js');
 		await pkg.default();
 		YinPitchDetector = pkg.YinPitchDetector;
 		// Todo: use this from Rust instead of setBits
@@ -1315,9 +1324,26 @@
 </script>
 
 <svelte:head>
-	<title>No-Fuzz Tuner</title>
-	<meta name="description" content="Guitar Tuner - Browser-Based &amp; Free - No-Fuzz" />
+	<title>{title}</title>
+	<meta name="description" content={description} />
+	<link rel="canonical" href={origin + guide.path} />
+	<meta property="og:title" content={title} />
+	<meta property="og:description" content={description} />
+	<meta property="og:url" content={origin + guide.path} />
 </svelte:head>
+
+<details>
+	<summary>Tuning guides</summary>
+	<h1>{guide.heading}</h1>
+	<strong>{notes}</strong>
+	<p>{guide.tip}</p>
+	<p>Allow microphone access and pluck one open string at a time. Tighten if flat or loosen if sharp until the needle centers. Audio stays on your device.</p>
+	<nav aria-label="Choose a tuning" data-sveltekit-reload>
+		{#each guides as g}
+			<a href={g.path} aria-current={g.id === guide.id ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
+		{/each}
+	</nav>
+</details>
 
 <section>
 	{#if audioContext && audioContext.state === 'suspended'}
@@ -1408,6 +1434,25 @@
 {/if}
 
 <style>
+	details {
+		position: fixed;
+		bottom: 1rem;
+		left: 1rem;
+		z-index: 10001;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 0.75rem;
+		max-height: 85dvh;
+		overflow: auto;
+	}
+	details[open] { width: min(24rem, 90vw); }
+	summary { cursor: pointer; padding: 0.8rem 1rem; position: sticky; top: 0; background: var(--bg); }
+	details h1 { font-size: 1.25rem; text-align: left; margin: 0.75rem 1rem; }
+	details strong, details p { display: block; margin: 0.75rem 1rem; line-height: 1.5; }
+	nav a { display: block; padding: 0.8rem 1rem; border-top: 1px solid var(--border); color: inherit; }
+	nav a[aria-current] { font-weight: bold; }
+	nav a:hover { background: var(--color-bg-1); }
+
 
 	section {
 		/* give it room to center inside */
