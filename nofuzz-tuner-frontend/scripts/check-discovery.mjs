@@ -20,8 +20,8 @@ for (const url of urls) {
 	assert.equal(html.match(/name="description"/g)?.length, 1, url);
 	titles.add(html.match(/<title>([^<]+)<\/title>/)[1]);
 	descriptions.add(html.match(/name="description" content="([^"]+)"/)[1]);
-	const links = [...html.matchAll(/<a href="([^"]+)"/g)].map(m => origin + m[1]);
-	assert.deepEqual(links.sort(), [...urls].sort(), url);
+	assert.ok(html.includes('id="tuning"'), url);
+	assert.ok(!html.includes('aria-label="Tuning pages"'), url);
 }
 assert.equal(titles.size, urls.length);
 assert.equal(descriptions.size, urls.length);

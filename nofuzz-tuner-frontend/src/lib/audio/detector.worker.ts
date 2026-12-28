@@ -20,12 +20,11 @@ let lastSignal = 0;
 const ready = init();
 
 function analyze({ data }: MessageEvent<Float32Array>) {
-    const start = performance.now();
     const pitch = detector.push(data, tuning.id);
     // Learn the room floor from unpitched blocks only. Fall quickly after noise stops.
     if (!pitch) {
         const rms = Math.sqrt(data.reduce((sum, x) => sum + x*x, 0) / data.length);
-        if (start - lastSignal > 400) {
+        if (performance.now() - lastSignal > 400) {
             noise += (rms - noise) * (rms < noise ? 0.1 : 0.005);
         }
         quietSamples += data.length;
@@ -40,7 +39,7 @@ function analyze({ data }: MessageEvent<Float32Array>) {
     if (!Number.isFinite(freq) || rms < Math.min(0.008, noise * 1.6)) return;
     lastSignal = performance.now();
     quietSamples = 0;
-    postMessage({ revision, freq, rms, confidence, elapsed: lastSignal - start });
+    postMessage({ revision, freq, confidence });
 }
 
 self.onmessage = async ({ data }) => {

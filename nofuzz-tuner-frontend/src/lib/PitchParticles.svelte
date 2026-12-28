@@ -1,221 +1,102 @@
 <script lang="ts">
-    import { onMount, onDestroy } from 'svelte';
-  
-    /* --------------------------------------------------------------
-       Public props
-    --------------------------------------------------------------
-       • `cents` (-30 … 30 or null) – tuning offset
-       • `smoothingFactor` – 0‒1, higher = snappier, lower = smoother
-       • `baseSpeed` – baseline orbit velocity when |cents| == MAX_CENTS
-       • `speedVariance` – per‑particle speed wobble ± percentage
-       • `minAlpha` / `maxAlpha` – opacity range (0‑1). Faster motion → alpha→minAlpha
-       • `transparent` – if true, canvas background is transparent & trails off
-    -------------------------------------------------------------- */
-    export let cents: number | null = null;
-    export let smoothingFactor: number = 0.08;       // ~0.05‒0.15 feels natural
-    export let particleCount: number = 600;
-    export let trailStrength: number = 0.06;         // ignored if transparent
-    export let orbitRadius: number | null = null;
-    export let baseSpeed: number = 0.025;
-    export let speedVariance: number = 0.45;
-    export let minAlpha: number = 0.1;               // fully transparent-ish
-    export let maxAlpha: number = 0.6;               // fully opaque
-    export let transparent: boolean = true;
-    
-    let themeMQ: MediaQueryList;
+	import { onMount } from 'svelte';
 
-    let red = 255
-    let green = 255
-    let blue = 255
-    /* Internal constant – full‑speed threshold */
-    const MAX_CENTS = 30;
-  
-    /* Canvas plumbing */
-    let canvas: HTMLCanvasElement;
-    let ctx!: CanvasRenderingContext2D;
-    let W = 0, H = 0, DPR = 1;
-  
-    /* Particle layout: [θ, radialOffset, personalAngVel, orbitFactor, speedMult] */
-    const STRIDE = 5;
-    let data!: Float32Array;
-    const TWO_PI = Math.PI * 2;
-    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-  
-    const ORBIT_VARIANCE_MIN = 0.8;
-    const ORBIT_VARIANCE_MAX = 1.25;
-  
-    /* Smoothed cents value that drives the simulation */
-    let smoothCents: number | null = null;
-    let globalSpeedFactor = 0; // cached for draw()
-  
-    /* ------------------------------ resize ------------------------------ */
-    function resize(): void {
-      DPR = window.devicePixelRatio || 1;
-      W   = canvas.clientWidth;
-      H   = canvas.clientHeight;
-      canvas.width  = W * DPR;
-      canvas.height = H * DPR;
-      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    }
-  
-    /* ----------------------------- init -------------------------------- */
-    function initParticles(): void {
-      data = new Float32Array(particleCount * STRIDE);
-      for (let i = 0; i < particleCount; ++i) {
-        const p = i * STRIDE;
-        data[p]     = Math.random() * TWO_PI;
-        data[p + 1] = (Math.random() - 0.5) * 6;
-        data[p + 2] = (Math.random() - 0.5) * 0.02;
-        data[p + 3] = lerp(ORBIT_VARIANCE_MIN, ORBIT_VARIANCE_MAX, Math.random());
-        data[p + 4] = 1 + (Math.random() * 2 - 1) * speedVariance;
-      }
-    }
-  
-    /* ------------------------ physics update --------------------------- */
-    function update(): void {
-      /* Smooth incoming cents */
-      if (cents == null) {
-        if (smoothCents == null) {
-          smoothCents = 0;
-        } else {
-          smoothCents = lerp(smoothCents, 0, smoothingFactor);
-        }
-      } else {
-        if (smoothCents == null) smoothCents = cents;
-        smoothCents = lerp(smoothCents, cents, smoothingFactor);
-      }
-  
-      const freeFloat = cents == null && Math.abs(smoothCents) < 0.5;
-  
-      const absCents = Math.abs(smoothCents ?? 0);
-      const speedFactor = Math.min(absCents / MAX_CENTS, 1);
-      const direction   = (smoothCents ?? 0) < 0 ? 1 : -1;
-  
-      globalSpeedFactor = speedFactor;
-  
-      for (let i = 0, p = 0; i < particleCount; ++i, p += STRIDE) {
-        const radialIdx = p + 1;
-        const velIdx    = p + 2;
-        const multIdx   = p + 4;
-  
-        if (freeFloat) {
-          // Calm random drift
-          data[velIdx] += (Math.random() - 0.5) * 0.0005;
-          data[velIdx] = Math.max(-0.003, Math.min(0.003, data[velIdx]));
-          data[p] += data[velIdx];
-          data[radialIdx] += (Math.random() - 0.5) * 0.05;
-          continue;
-        }
-  
-        // Tuning mode
-        const particleBase = baseSpeed * data[multIdx];
-        const personalTurn = data[velIdx] * 0.3;
-        data[p] += speedFactor * particleBase * direction + personalTurn;
-        data[velIdx] *= 0.985;
-  
-        const wobble = speedFactor * 0.3;
-        data[radialIdx] = lerp(data[radialIdx], (Math.random() - 0.5) * wobble * 10, 0.05);
-      }
-    }
-  
-    /* ----------------------------- render ------------------------------ */
-    function draw(): void {
-      const freeFloatMode = cents == null && Math.abs(smoothCents ?? 0) < 0.5;
-  
-      // Clear or fade previous frame
-      if (transparent || trailStrength === 0) {
-        ctx.clearRect(0, 0, W, H);
-      } else {
-        ctx.fillStyle = `rgba(0,0,0,${1 - trailStrength})`;
-        ctx.fillRect(0, 0, W, H);
-      }
-  
-      const cx = W * 0.5;
-      const cy = H * 0.5;
-      const baseR = orbitRadius ?? Math.min(W, H) * 0.35;
-  
-      const spread = cents == null ? 1 : globalSpeedFactor;
-  
-      // Ensure alpha bounds are sane
-      const minA = Math.max(0, Math.min(1, Math.min(minAlpha, maxAlpha)));
-      const maxA = Math.max(0, Math.min(1, Math.max(minAlpha, maxAlpha)));
-      const alphaRange = maxA - minA;
-  
-      for (let i = 0, p = 0; i < particleCount; ++i, p += STRIDE) {
-        const θ = data[p];
-        const orbitFactor = data[p + 3];
-        const blendedOrbit = 1 + spread * (orbitFactor - 1);
-        const radialNoise  = data[p + 1] * spread;
-        const r = baseR * blendedOrbit + radialNoise;
-        const x = cx + Math.cos(θ) * r;
-        const y = cy + Math.sin(θ) * r;
-  
-        // Speed → alpha mapping
-        const angSpeed = freeFloatMode
-          ? Math.abs(data[p + 2])
-          : baseSpeed * data[p + 4] * globalSpeedFactor + Math.abs(data[p + 2] * 0.3);
-  
-        const normSpeed = Math.min(1, angSpeed / (baseSpeed * 1.2)); // 0..1
-        const alpha = maxA - normSpeed * alphaRange;                 // map to range
-        ctx.fillStyle = `rgba(${red},${green},${blue},${alpha.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(x, y, 1.4, 0, TWO_PI);
-        ctx.fill();
-      }
-    }
-  
-    /* --------------------------- main loop ----------------------------- */
-    let running = true;
-    function loop(): void {
-      if (!running) return;
-      update();
-      draw();
-      requestAnimationFrame(loop);
-    }
-  
-    /* -------------------------- lifecycle ------------------------------ */
-    onMount(() => {
-        themeMQ = window.matchMedia('(prefers-color-scheme: dark)');
-		const handleThemeChange = () => {
-			if (themeMQ.matches) {
-                red = 255;
-                green = 255;
-                blue = 255;
-            } else {
-                red = 0;
-                green = 0;
-                blue = 0;
-            }
+	export let cents: number | null;
+	export let inTune: boolean;
+	export let paused: boolean;
+
+	let canvas: HTMLCanvasElement;
+	let redraw: ((paused: boolean, inTune: boolean) => void) | undefined;
+	$: redraw?.(paused, inTune);
+
+	onMount(() => {
+		const ctx = canvas.getContext('2d')!;
+		const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+		const dark = matchMedia('(prefers-color-scheme: dark)');
+		const dust = Array.from({ length: 155 }, () => ({
+			x: Math.random(), y: Math.random(), vx: 0, vy: 0,
+			phase: Math.random() * Math.PI * 2, depth: Math.random()
+		}));
+		let width = 0, height = 0, frame = 0, last = 0, time = 0;
+
+		function draw(now: number) {
+			frame = 0;
+			const still = reduced.matches || paused;
+			const dt = still ? 0 : Math.min(0.05, (now - last) / 1000);
+			last = now;
+			time += dt;
+			const blend = 1 - Math.exp(-dt * (inTune ? 12 : 7));
+			const wind = cents === null || inTune ? 0 :
+				Math.sign(cents) * (0.32 + 0.68 * Math.min(1, Math.abs(cents) / 30));
+			ctx.clearRect(0, 0, width, height);
+			ctx.lineCap = 'round';
+			ctx.strokeStyle = inTune ? (dark.matches ? '#94f5ca' : '#006b46') :
+				(dark.matches ? '#fff8e6' : '#2c2922');
+
+			// Normalized coordinates keep each mote in place on rotation.
+			for (const p of dust) {
+				const depth = 0.5 + p.depth;
+				let vx = 0, vy = 0;
+				if (inTune) {
+					vy = -0.17 * depth;
+				} else if (wind) {
+					// A moving vortex and a travelling wave carry neighbouring motes together.
+					const x = p.x - 0.5 - 0.12 * Math.sin(time * 1.8);
+					const y = p.y - 0.5 - 0.1 * Math.cos(time * 1.4);
+					const gust = 1.6 + 0.7 * Math.sin(time * 3 - 6 * p.y);
+					const spin = wind * gust / (0.65 + 3 * (x*x + y*y));
+					vx = -y * spin + wind * (0.18 + 0.14 * Math.sin(9 * p.y - time * 4));
+					vy = x * spin + wind * 0.12 * Math.sin(8 * p.x + time * 3);
+				} else {
+					vx = 0.018 * depth * Math.sin(time * 0.6 + p.phase + p.y * 3);
+					vy = 0.013 * depth * Math.cos(time * 0.48 + p.phase + p.x * 4);
+				}
+				p.vx += (vx - p.vx) * blend;
+				p.vy += (vy - p.vy) * blend;
+				p.x = (1 + p.x + dt * p.vx) % 1;
+				p.y = (1 + p.y + dt * p.vy) % 1;
+
+				// Fade before wrapping. Short exposure streaks reveal the local wind.
+				const edge = Math.min(1, 7 * Math.min(p.x, 1-p.x, p.y, 1-p.y));
+				const exposure = still ? 0 : 0.036;
+				const x = p.x * width, y = p.y * height;
+				ctx.globalAlpha = edge * (0.14 + 0.42 * p.depth) * (paused ? 0.3 : 1);
+				ctx.lineWidth = 0.8 + 1.8 * p.depth ** 2;
+				ctx.beginPath();
+				ctx.moveTo(x, y);
+				ctx.lineTo(x - exposure * p.vx * width + 0.01, y - exposure * p.vy * height);
+				ctx.stroke();
+			}
+			if (!still) frame = requestAnimationFrame(draw);
+		}
+
+		function schedule() {
+			if (!frame) frame = requestAnimationFrame(draw);
+		}
+		redraw = schedule;
+		const observer = new ResizeObserver(() => {
+			const scale = Math.min(2, window.devicePixelRatio || 1);
+			width = canvas.clientWidth;
+			height = canvas.clientHeight;
+			canvas.width = width * scale;
+			canvas.height = height * scale;
+			ctx.setTransform(scale, 0, 0, scale, 0, 0);
+			schedule();
+		});
+		observer.observe(canvas);
+		reduced.addEventListener('change', schedule);
+		dark.addEventListener('change', schedule);
+		return () => {
+			cancelAnimationFrame(frame);
+			observer.disconnect();
+			reduced.removeEventListener('change', schedule);
+			dark.removeEventListener('change', schedule);
 		};
-        handleThemeChange();
-        themeMQ.addEventListener('change', handleThemeChange);
-        ctx = canvas.getContext('2d')!;
-        resize();
-        window.addEventListener('resize', resize);
-        initParticles();
-        requestAnimationFrame(loop);
-        return () => themeMQ.removeEventListener('change', handleThemeChange);
-    });
-  
-    onDestroy(() => {
-      running = false;
-      if (typeof window !== "undefined") window.removeEventListener('resize', resize);
-    });
-  
-    /* -------------------- reactive reallocations ----------------------- */
-    $: if (data && particleCount * STRIDE !== data.length) initParticles();
-  </script>
-  
-  <!-- Visual stage -->
-  <canvas bind:this={canvas} class="w-full h-full block" style="background: transparent;"></canvas>
-  
-  <style>
-    canvas {
-      display: block;
-      width: 100%;
-      height: 100%;   /* ≈ “safe”, never pushes off-screen */
-      position: relative;
-      background: transparent;
-    }
-  </style>
-  
+	});
+</script>
+
+<canvas bind:this={canvas}></canvas>
+
+<style>
+	canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+</style>
