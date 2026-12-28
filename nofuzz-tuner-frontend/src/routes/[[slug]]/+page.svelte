@@ -601,6 +601,18 @@
 		configure();
 	}
 
+	function chooseString(index: number) {
+		if (index === locked) return;
+		locked = index;
+		clearReading();
+	}
+
+	function enableManual() {
+		if (locked >= 0) return;
+		const next = selected.freqs.findIndex((_, i) => !completed.includes(i));
+		chooseString(active >= 0 ? active : Math.max(0, next));
+	}
+
 	function acceptPitch(freq: number) {
 		const offsets = selected.freqs.map(f => 1200 * Math.log2(freq / f));
 		const index = locked >= 0 ? locked : offsets.reduce((best, x, i) =>
@@ -777,17 +789,26 @@
 	<meta property="og:url" content={origin + guide.path} />
 </svelte:head>
 
-<details>
-	<summary>Tuning guides</summary>
+<details class="guide">
+	<summary aria-label="Tuning guide" title="Tuning guide">
+		<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+			<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
+		</svg>
+	</summary>
+	<div class="panel">
 	<h1>{currentGuide.heading}</h1>
 	<strong>{notes}</strong>
 	<p>{currentGuide.tip}</p>
-	<p>Allow microphone access and pluck one open string at a time. Tighten if flat or loosen if sharp until the needle centers. Audio stays on your device.</p>
+	<details class="other">
+	<summary>Other tunings</summary>
 	<nav aria-label="Choose a tuning" data-sveltekit-reload>
 		{#each guides as g}
 			<a href={g.path} aria-current={g.id === tuning ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
 		{/each}
 	</nav>
+	</details>
+	<small>Microphone audio stays on your device.</small>
+	</div>
 </details>
 
 <section aria-label="Instrument tuner">
@@ -816,13 +837,11 @@
 			</div>
 		{:else if state === 'error'}
 			<div role="alert">{errorMessage}</div>
-			<button class="primary" on:click={start}>Retry microphone</button>
 		{:else if state === 'starting'}
 			<div role="status">Allow microphone access to tune</div>
-			<button class="secondary" on:click={stop}>Cancel</button>
 		{:else}
-			<button class="primary" on:click={start}>Start tuner</button>
-			<small>Microphone audio stays on your device</small>
+			<strong class="brand">No-Fuzz</strong>
+			<div class="subtitle">{locked < 0 ? 'Pluck one string at a time' : 'Ready to tune ' + selected.note_names[locked]}</div>
 		{/if}
 	</div>
 	<div id="canvas_container" aria-hidden="true">
@@ -831,21 +850,41 @@
 		<canvas id="canvas_dynamic"></canvas>
 	</div>
 	<div class="strings">
-		<div class="row" role="group" aria-label="Choose a string">
+		<div class="row" role="group" aria-label="String progress">
 			{#each selected.note_names as note, i}
-				<button class:active={active === i} class:done={completed.includes(i)}
-					aria-label={note + (completed.includes(i) ? ' tuned' : '')} aria-pressed={locked === i}
-					on:click={() => { locked = locked === i ? -1 : i; clearReading(); }}>
-					{note}{#if completed.includes(i)}<span aria-hidden="true">✓</span>{/if}
-				</button>
+				{@const done = completed.includes(i)}
+				{#if locked < 0}
+					<span class="marker" class:active={active === i} class:done>
+						{note}{#if done}<span class="visually-hidden"> tuned</span>{/if}
+					</span>
+				{:else}
+					<button class="target" aria-label={note + (done ? ' tuned' : '')} aria-pressed={locked === i}
+						on:click={() => chooseString(i)}>
+						<span class="marker" class:done>{note}</span>
+					</button>
+				{/if}
 			{/each}
 		</div>
-		<button class="secondary" aria-pressed={locked === -1} on:click={() => { locked = -1; clearReading(); }}>
-			{locked < 0 ? 'Auto · Tap a string to lock' : selected.note_names[locked] + ' locked · Return to auto'}
-		</button>
-		{#if completed.length === selected.freqs.length}<div class="success" role="status">All strings tuned ✓</div>{/if}
+		<div class="modes" role="group" aria-label="String selection">
+			<button aria-pressed={locked < 0} on:click={() => chooseString(-1)}>Auto</button>
+			<button aria-pressed={locked >= 0} on:click={enableManual}>Manual</button>
+		</div>
+		{#if completed.length === selected.freqs.length}<div class="success complete" role="status">All strings tuned ✓</div>{/if}
 	</div>
-	{#if state === 'listening'}<button class="stop secondary" on:click={stop}>Stop mic</button>{/if}
+	<button class="mic" class:running={state === 'listening'}
+		on:click={() => state === 'listening' || state === 'starting' ? stop() : start()}>
+		{#if state === 'listening'}
+			<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor"/></svg>
+			Stop tuner
+		{:else if state === 'starting'}
+			Cancel
+		{:else}
+			<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+				<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/>
+			</svg>
+			{state === 'error' ? 'Retry mic' : 'Start tuner'}
+		{/if}
+	</button>
 </section>
 
 <button
@@ -882,21 +921,44 @@
 {/if}
 
 <style>
-	details {
+	.guide, .info-btn {
 		position: fixed;
-		bottom: 1rem;
-		left: 1rem;
-		z-index: 10001;
+		bottom: max(1rem, env(safe-area-inset-bottom));
+		z-index: 20;
+		color: var(--fg);
+	}
+	.guide { left: 0.75rem; }
+	summary { cursor: pointer; }
+	.guide > summary, .info-btn {
+		width: 44px;
+		height: 44px;
+		display: grid;
+		place-items: center;
+		list-style: none;
+		opacity: 0.72;
+	}
+	.guide > summary::-webkit-details-marker { display: none; }
+	.guide[open] > summary { background: var(--bg); border-radius: 50%; opacity: 1; }
+	.panel {
+		position: absolute;
+		left: 0;
+		bottom: calc(100% + 0.65rem);
+		width: min(22rem, 100vw - 1.5rem);
+		max-height: 65dvh;
+		box-sizing: border-box;
+		overflow: auto;
+		overscroll-behavior: contain;
 		background: var(--bg);
 		border: 1px solid var(--border);
-		border-radius: 0.75rem;
-		max-height: 85dvh;
-		overflow: auto;
+		border-radius: 1rem;
+		box-shadow: 0 8px 32px #0002;
+		padding: 1rem;
 	}
-	details[open] { width: min(24rem, 90vw); }
-	summary { cursor: pointer; padding: 0.8rem 1rem; position: sticky; top: 0; background: var(--bg); }
-	details h1 { font-size: 1.25rem; text-align: left; margin: 0.75rem 1rem; }
-	details strong, details p { display: block; margin: 0.75rem 1rem; line-height: 1.5; }
+	.panel h1 { font-size: 1.1rem; text-align: left; color: inherit; margin: 0 0 0.65rem; }
+	.panel p { margin: 0.6rem 0; line-height: 1.45; }
+	.panel small { opacity: 0.75; }
+	.other { border-block: 1px solid var(--border); margin: 0.9rem 0; }
+	.other summary { padding: 0.8rem 0; }
 	nav a { display: block; padding: 0.8rem 1rem; border-top: 1px solid var(--border); color: inherit; }
 	nav a[aria-current] { font-weight: bold; }
 	nav a:hover { background: var(--color-bg-1); }
@@ -906,7 +968,7 @@
 		position: relative;
 		height: 100dvh;
 		display: grid;
-		grid-template-rows: auto 1fr 40% 1fr 4.5rem;
+		grid-template-rows: auto minmax(0,1fr) 40% minmax(100px,1fr) 5rem;
 		justify-items: center;
 		align-items: center;
 		font-family: system-ui, sans-serif;
@@ -924,51 +986,93 @@
 		min-height: 44px;
 		cursor: pointer;
 	}
-	.tuning-select { flex: 1; min-width: 0; padding: 0 0.6rem; font-size: 0.9rem; }
+	.tuning-select { flex: 1; min-width: 0; padding: 0 0.6rem; font-size: 16px; }
 	.tuning-select:last-child { flex-grow: 1.4; }
 	.readout, .strings { text-align: center; z-index: 1; }
 	.readout { font-size: clamp(16px, 2.4vh, 22px); max-width: min(92vw, 26rem); }
 	.readout strong { font-size: clamp(28px, 5vh, 48px); }
 	.cents { margin-left: 0.6rem; font-variant-numeric: tabular-nums; }
-	.readout small { display: block; font-size: 0.82rem; margin-top: 0.65rem; }
-	.readout button.primary { padding: 0.8rem 2rem; background: var(--fg); color: var(--bg); font-weight: 600; }
-	[role=alert] { font-size: 0.95rem; margin-bottom: 0.5rem; }
+	.readout .brand { font-size: clamp(24px, 4vh, 36px); letter-spacing: -0.045em; }
+	.subtitle { margin-top: 0.35rem; font-size: 0.94rem; opacity: 0.78; }
+	[role=alert] { font-size: 0.94rem; }
 	.success { color: var(--green); font-weight: 600; }
-	.row { width: min(96vw, 31rem); }
-	.row button { position: relative; flex: 1; min-width: 0; max-width: 3.75rem; font-size: clamp(13px, 3.5vw, 18px); padding: 0; }
-	.row button.active { outline: 2px solid var(--fg); outline-offset: -2px; }
-	.row button[aria-pressed=true] { background: var(--fg); color: var(--bg); }
-	.row .done span { position: absolute; right: -2px; top: -8px; background: var(--green); color: var(--bg); border-radius: 50%; width: 16px; font-size: 12px; }
-	section button.secondary { background: transparent; border: 0; font-size: 0.85rem; padding: 0 0.65rem; }
-	.stop { position: fixed; bottom: 1rem; right: 3.1rem; }
+	.strings { position: relative; display: grid; justify-items: center; gap: 0.45rem; }
+	.row { width: min(96vw, 26rem); align-items: center; height: 44px; gap: 0; }
+	.marker, .row button.target {
+		display: grid;
+		place-items: center;
+		flex: 0 1 47px;
+		min-width: 0;
+		font-size: 0.86rem;
+		font-weight: 550;
+		font-variant-numeric: tabular-nums;
+	}
+	.row button.target { border: 0; background: transparent; padding: 0; }
+	.marker { position: relative; height: 44px; }
+	.target .marker { width: 100%; }
+	.marker::before {
+		content: '';
+		position: absolute;
+		width: clamp(32px, 8.6vw, 36px);
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: color-mix(in srgb, currentColor 7%, transparent);
+		z-index: -1;
+	}
+	.marker.active::before, .target .marker::before { box-shadow: inset 0 0 0 1px var(--fg); }
+	.marker.active::before { box-shadow: inset 0 0 0 2px var(--fg); }
+	.marker.done { color: var(--green); }
+	.marker.done::before { background: color-mix(in srgb, var(--green) 16%, var(--bg)); }
+	.marker.done::after {
+		content: '✓';
+		font: bold 10px/15px system-ui;
+		width: 15px;
+		position: absolute;
+		top: 0;
+		right: 0;
+		border-radius: 50%;
+		color: var(--bg);
+		background: var(--green);
+	}
+	.target[aria-pressed=true] .marker { color: var(--bg); }
+	.target[aria-pressed=true] .marker::before { background: var(--fg); }
+	.modes { display: flex; padding: 3px; border-radius: 2rem; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+	.modes button { background: transparent; border: 0; width: 5rem; min-height: 38px; border-radius: 2rem; font-size: 0.85rem; }
+	.modes button[aria-pressed=true] { background: var(--bg); font-weight: 600; box-shadow: 0 1px 3px #0002; }
+	.complete { position: absolute; bottom: 100%; font-size: 0.85rem; }
+	section button.mic {
+		position: fixed;
+		bottom: max(1rem, env(safe-area-inset-bottom));
+		left: 50%;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.55rem;
+		width: 10rem;
+		height: 46px;
+		z-index: 2;
+		border-radius: 2rem;
+		font-size: 1rem;
+		font-weight: 600;
+		background: var(--fg);
+		color: var(--bg);
+	}
+	.mic.running svg { color: #ff6262; }
 	#canvas_container { width: min(96vw, 38rem); height: 100%; position: relative; }
 	#canvas_container canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 	@media (max-height: 550px) {
-		section { grid-template-rows: auto 1fr auto 3.5rem; grid-template-columns: 1fr 1fr; }
+		section { grid-template-rows: auto 1fr auto 4.1rem; grid-template-columns: 1fr 1fr; }
 		#controls, .strings { grid-column: 1 / -1; }
-		#canvas_container { width: 47vw; height: 38dvh; }
+		#controls { padding-top: 0.3rem; }
+		#canvas_container { width: 47vw; height: min(36dvh, 100%); }
 		.readout { width: 47vw; }
-		.stop { bottom: 0.35rem; }
+		.strings { display: flex; align-items: center; }
+		.row { width: min(58vw, 25rem); }
+		.modes button { width: min(18vw, 5rem); }
+		.guide, .info-btn, section button.mic { bottom: 0.5rem; }
 	}
-	/* anchor button ----------------------------------- */
-	.info-btn {
-		position: fixed;
-		right: 1rem;
-		bottom: 1rem;
-		z-index: 9999;
-
-		/* strip native button chrome */
-		background: transparent;
-		border: none;
-		padding: 0;
-
-		/* shrink to icon size */
-		display: inline-flex;
-		align-items: center;
-		justify-content: right;
-		cursor: help;          /* little ❓ cursor   */
-	}
-
+	.info-btn { right: 0.75rem; background: transparent; border: 0; padding: 0; cursor: help; }
 	/* optional focus ring for a11y */
 	.info-btn:focus-visible {
 		outline: 2px solid var(--accent-500, #888);
