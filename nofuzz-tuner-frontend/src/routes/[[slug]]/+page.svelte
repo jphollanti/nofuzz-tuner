@@ -557,7 +557,7 @@
 	let startTimer: ReturnType<typeof setTimeout>;
 	$: selected = TUNINGS.find(t => t.id === tuning)!;
 	$: currentGuide = guides.find(g => g.id === tuning)!;
-	$: notes = selected.note_names.join(' · ');
+	let settings: HTMLDialogElement;
 	$: inTune = particleCents !== null && Math.abs(particleCents) <= 2;
 	$: advice = particleCents === null ? '' : inTune ? 'In tune' : particleCents < 0 ? 'Flat · Tune up' : 'Sharp · Tune down';
 
@@ -789,43 +789,47 @@
 	<meta property="og:url" content={origin + guide.path} />
 </svelte:head>
 
-<details class="guide">
-	<summary aria-label="Tuning guide" title="Tuning guide">
-		<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
-			<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
-		</svg>
-	</summary>
-	<div class="panel">
-	<h1>{currentGuide.heading}</h1>
-	<strong>{notes}</strong>
-	<p>{currentGuide.tip}</p>
-	<details class="other">
-	<summary>Other tunings</summary>
-	<nav aria-label="Choose a tuning" data-sveltekit-reload>
-		{#each guides as g}
-			<a href={g.path} aria-current={g.id === tuning ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
-		{/each}
-	</nav>
-	</details>
-	<small>Microphone audio stays on your device.</small>
-	</div>
-</details>
+<button class="settings" aria-label="Settings" aria-haspopup="dialog" on:click={() => settings.showModal()}>
+	<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+		<path d="M10 2h4l.6 2.4 2 .9 2.2-1.2 2.9 2.9-1.2 2.2.9 2 2.1.6v3.8l-2.1.6-.9 2 1.2 2.2-2.9 2.9-2.2-1.2-2 .9-.6 2.4h-4L9.4 23l-2-.9-2.2 1.2-2.9-2.9 1.2-2.2-.9-2-2.1-.6v-3.8l2.1-.6.9-2L2.3 7l2.9-2.9 2.2 1.2 2-.9Z" transform="translate(1.2 -.33) scale(.9)"/>
+		<circle cx="12" cy="12" r="3.6"/>
+	</svg>
+</button>
 
-<section aria-label="Instrument tuner">
-	<div id="controls">
-		<select class="tuning-select" aria-label="Instrument" value={instrumentPreset}
+<dialog bind:this={settings} aria-labelledby="settings-title"
+	on:pointerdown={e => { if (e.target === settings) settings.close(); }}>
+	<form method="dialog">
+		<header>
+			<h2 id="settings-title">Settings</h2>
+			<button>Done</button>
+		</header>
+		<label for="instrument">Instrument</label>
+		<select class="tuning-select" id="instrument" value={instrumentPreset}
 			on:change={e => changePreset(e.currentTarget.value)}>
 			{#each INSTRUMENT_PRESETS as p}
 				<option value={p.id}>{p.label}</option>
 			{/each}
 		</select>
-		<select class="tuning-select" aria-label="Tuning" value={tuning}
+		<label for="tuning">Tuning</label>
+		<select class="tuning-select" id="tuning" value={tuning}
 			on:change={e => changeTuning(e.currentTarget.value)}>
 			{#each TUNINGS as t}
 				<option value={t.id}>{t.label}</option>
 			{/each}
 		</select>
-	</div>
+		<details class="other">
+			<summary>Tuning pages</summary>
+			<nav aria-label="Tuning pages" data-sveltekit-reload>
+				{#each guides as g}
+					<a href={g.path} aria-current={g.id === tuning ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
+				{/each}
+			</nav>
+		</details>
+	</form>
+</dialog>
+
+<h1 class="visually-hidden">{currentGuide.heading}</h1>
+<section aria-label="Instrument tuner">
 	<div class="readout">
 		{#if state === 'listening'}
 			{#if particleCents !== null && active >= 0}
@@ -840,8 +844,7 @@
 		{:else if state === 'starting'}
 			<div role="status">Allow microphone access to tune</div>
 		{:else}
-			<strong class="brand">No-Fuzz</strong>
-			<div class="subtitle">{locked < 0 ? 'Pluck one string at a time' : 'Ready to tune ' + selected.note_names[locked]}</div>
+			<div class="subtitle">{selected.label}</div>
 		{/if}
 	</div>
 	<div id="canvas_container" aria-hidden="true">
@@ -921,28 +924,24 @@
 {/if}
 
 <style>
-	.guide, .info-btn {
+	.settings, .info-btn {
 		position: fixed;
 		bottom: max(1rem, env(safe-area-inset-bottom));
 		z-index: 20;
 		color: var(--fg);
 	}
-	.guide { left: 0.75rem; }
+	.settings { left: 0.75rem; background: transparent; padding: 0; border: 0; cursor: pointer; }
 	summary { cursor: pointer; }
-	.guide > summary, .info-btn {
+	.settings, .info-btn {
 		width: 44px;
 		height: 44px;
 		display: grid;
 		place-items: center;
-		list-style: none;
 		opacity: 0.72;
 	}
-	.guide > summary::-webkit-details-marker { display: none; }
-	.guide[open] > summary { background: var(--bg); border-radius: 50%; opacity: 1; }
-	.panel {
-		position: absolute;
-		left: 0;
-		bottom: calc(100% + 0.65rem);
+	dialog::backdrop { background: #0007; }
+	dialog {
+		color: var(--fg);
 		width: min(22rem, 100vw - 1.5rem);
 		max-height: 65dvh;
 		box-sizing: border-box;
@@ -952,12 +951,22 @@
 		border: 1px solid var(--border);
 		border-radius: 1rem;
 		box-shadow: 0 8px 32px #0002;
-		padding: 1rem;
+		padding: 0;
 	}
-	.panel h1 { font-size: 1.1rem; text-align: left; color: inherit; margin: 0 0 0.65rem; }
-	.panel p { margin: 0.6rem 0; line-height: 1.45; }
-	.panel small { opacity: 0.75; }
-	.other { border-block: 1px solid var(--border); margin: 0.9rem 0; }
+	form { padding: 1rem; }
+	header { display: flex; justify-content: space-between; align-items: center; }
+	header h2 { margin: 0; font-size: 1.25rem; color: inherit; }
+	header button {
+		background: transparent;
+		color: inherit;
+		border: none;
+		min-height: 44px;
+		cursor: pointer;
+		font: inherit;
+		font-weight: 600;
+	}
+	label { display: block; margin: 1rem 0 0.35rem; font-size: 0.9rem; }
+	.other { border-top: 1px solid var(--border); margin-top: 1.25rem; }
 	.other summary { padding: 0.8rem 0; }
 	nav a { display: block; padding: 0.8rem 1rem; border-top: 1px solid var(--border); color: inherit; }
 	nav a[aria-current] { font-weight: bold; }
@@ -968,15 +977,14 @@
 		position: relative;
 		height: 100dvh;
 		display: grid;
-		grid-template-rows: auto minmax(0,1fr) 40% minmax(100px,1fr) 5rem;
+		grid-template-rows: minmax(0,1fr) 40% minmax(100px,1fr) 5rem;
 		justify-items: center;
 		align-items: center;
 		font-family: system-ui, sans-serif;
 		--green: #086641;
 	}
 	@media (prefers-color-scheme: dark) { section { --green: #86eab4; } }
-	#controls, .row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); }
-	#controls { width: min(96vw, 31rem); padding-top: 0.75rem; }
+	.row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); }
 	.tuning-select, section button {
 		background: var(--bg);
 		border: 1px solid var(--border);
@@ -986,13 +994,11 @@
 		min-height: 44px;
 		cursor: pointer;
 	}
-	.tuning-select { flex: 1; min-width: 0; padding: 0 0.6rem; font-size: 16px; }
-	.tuning-select:last-child { flex-grow: 1.4; }
+	.tuning-select { width: 100%; padding: 0 0.6rem; font-size: 16px; }
 	.readout, .strings { text-align: center; z-index: 1; }
 	.readout { font-size: clamp(16px, 2.4vh, 22px); max-width: min(92vw, 26rem); }
 	.readout strong { font-size: clamp(28px, 5vh, 48px); }
 	.cents { margin-left: 0.6rem; font-variant-numeric: tabular-nums; }
-	.readout .brand { font-size: clamp(24px, 4vh, 36px); letter-spacing: -0.045em; }
 	.subtitle { margin-top: 0.35rem; font-size: 0.94rem; opacity: 0.78; }
 	[role=alert] { font-size: 0.94rem; }
 	.success { color: var(--green); font-weight: 600; }
@@ -1062,15 +1068,14 @@
 	#canvas_container { width: min(96vw, 38rem); height: 100%; position: relative; }
 	#canvas_container canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 	@media (max-height: 550px) {
-		section { grid-template-rows: auto 1fr auto 4.1rem; grid-template-columns: 1fr 1fr; }
-		#controls, .strings { grid-column: 1 / -1; }
-		#controls { padding-top: 0.3rem; }
+		section { grid-template-rows: 1fr auto 4.1rem; grid-template-columns: 1fr 1fr; }
+		.strings { grid-column: 1 / -1; }
 		#canvas_container { width: 47vw; height: min(36dvh, 100%); }
 		.readout { width: 47vw; }
 		.strings { display: flex; align-items: center; }
 		.row { width: min(58vw, 25rem); }
 		.modes button { width: min(18vw, 5rem); }
-		.guide, .info-btn, section button.mic { bottom: 0.5rem; }
+		.settings, .info-btn, section button.mic { bottom: 0.5rem; }
 	}
 	.info-btn { right: 0.75rem; background: transparent; border: 0; padding: 0; cursor: help; }
 	/* optional focus ring for a11y */
