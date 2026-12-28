@@ -1,19 +1,25 @@
-/* pitch‑worklet.js
-   Runs on the audio rendering thread.  It simply feeds raw
-   Float32 samples back to the main thread; you still do your
-   pitch math in JS/wasm exactly as before.
-*/
+// Send blocks directly to the DSP worker. The render thread only copies input.
 class PitchWorkletProcessor extends AudioWorkletProcessor {
-    // Forward every render quantum to the main thread
+    constructor() {
+        super();
+        this.port.onmessage = ({ data }) => { this.output = data; };
+        this.buffer = new Float32Array(512);
+        this.used = 0;
+    }
+
     /** @param {Float32Array[][]} inputs */
     process(inputs) {
-      const input = inputs[0];
-      if (input && input[0]) {
-        // Copy so we don’t ship the underlying ring‑buffer itself
-        this.port.postMessage(new Float32Array(input[0]));
-      }
-      return true; // keep processor alive
+        const channel = inputs[0]?.[0];
+        if (!channel || !this.output) return true;
+        for (const sample of channel) {
+            this.buffer[this.used++] = sample;
+            if (this.used === this.buffer.length) {
+                this.output.postMessage(this.buffer);
+                this.used = 0;
+            }
+        }
+        return true;
     }
-  }
-  
-  registerProcessor('pitch-worklet', PitchWorkletProcessor);
+}
+
+registerProcessor('pitch-worklet', PitchWorkletProcessor);

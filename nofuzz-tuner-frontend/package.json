@@ -5,6 +5,8 @@
 		"predev": "node scripts/gen-build-tag.js",
 		"dev": "vite dev",
 		"build": "vite build",
+		"postbuild": "node scripts/check-discovery.mjs && npm run test:pitch",
+		"test:pitch": "node scripts/test-pitch.mjs",
 		"preview": "vite preview",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"

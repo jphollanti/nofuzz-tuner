@@ -56,9 +56,6 @@
       canvas.width  = W * DPR;
       canvas.height = H * DPR;
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-      if (orbitRadius === null) {
-        orbitRadius = Math.min(W, H) * 0.35;
-      }
     }
   
     /* ----------------------------- init -------------------------------- */
@@ -135,7 +132,7 @@
   
       const cx = W * 0.5;
       const cy = H * 0.5;
-      const baseR = orbitRadius as number;
+      const baseR = orbitRadius ?? Math.min(W, H) * 0.35;
   
       const spread = cents == null ? 1 : globalSpeedFactor;
   
@@ -190,14 +187,14 @@
                 blue = 0;
             }
 		};
-		themeMQ.addEventListener('change', handleThemeChange); // modern browsers
-		if (!themeMQ.addEventListener) themeMQ.addListener(handleThemeChange); // legacy Safari / old Edge
-
+        handleThemeChange();
+        themeMQ.addEventListener('change', handleThemeChange);
         ctx = canvas.getContext('2d')!;
         resize();
         window.addEventListener('resize', resize);
         initParticles();
         requestAnimationFrame(loop);
+        return () => themeMQ.removeEventListener('change', handleThemeChange);
     });
   
     onDestroy(() => {
@@ -215,8 +212,8 @@
   <style>
     canvas {
       display: block;
-      width: 80vw;
-      height: 60svh;   /* ≈ “safe”, never pushes off-screen */
+      width: 100%;
+      height: 100%;   /* ≈ “safe”, never pushes off-screen */
       position: relative;
       background: transparent;
     }

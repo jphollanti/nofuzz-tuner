@@ -1,314 +1,32 @@
 <script lang="ts">
 	import { env as PUBLIC } from '$env/dynamic/public';
-	import { draw, fade } from 'svelte/transition';
+	import { fade } from 'svelte/transition';
 	import workletURL from '$lib/audio/pitch-worklet.js?url';
 	import PitchParticles from '$lib/PitchParticles.svelte';
 
-  	let particleCents: number | null = null;   // update this from your tuner logic
+	let particleCents: number | null = null;
 
-	/* Data stuctures */
-	class PitchDetector {
-		detector: any;
+	import DetectorWorker from '$lib/audio/detector.worker?worker';
+	import { TUNINGS, INSTRUMENT_PRESETS, type InstrumentPresetType } from '$lib/audio/tunings';
 
-		quantum: number;
-
-		tuning: any;
-
-		constructor(
-			threshold: number, 
-			freq_min: number, 
-			freq_max: number, 
-			sampleRate: number,  
-			block: number, 
-			filters: number,
-			features: number,
-			quantum: number,
-			tuning: any = null, 
-			averageBufferSize: number = 3,
-			clarityAlpha: number = .4,
-			hop: number = 1024
-		) {
-			this.quantum = quantum;
-			this.tuning = tuning;
-			this.detector = new YinPitchDetector(
-				threshold, 
-				freq_min, 
-				freq_max, 
-				sampleRate, 
-				Math.trunc(block),
-				filters, 
-				features, 
-				averageBufferSize, 
-				clarityAlpha);
-			this.detector.set_streaming_hop_size(hop);
-		}
-
-		add_string_filter(freq: number) {
-			this.detector.add_string_filter(freq);
-		}
-
-		detect(chunk: Float32Array): any | null {
-			if (!chunk) return null;
-			return this.detector.process_chunk_f32_js(chunk, this.tuning.id);
-		}
-	}
-
-	// find the most common frequency in the window
-	function mostCommon(arr: number[]): number {
-		const counts: Record<number, number> = {};
-		let maxNum: number = arr[0];
-		let maxCount: number = 0;
-
-		for (const num of arr) {
-			counts[num] = (counts[num] || 0) + 1;
-			if (counts[num] > maxCount) {
-			maxNum = num;
-			maxCount = counts[num];
-			}
-		}
-
-		return maxNum;
-	}
-
-	function setBits(...positions: number[]): number {
-		return positions.reduce((acc, bit) => acc | (1 << bit), 0);
-	}
-
-	class StringDetector extends PitchDetector {
-		selected_note: number | null = null;
-		window: number[] = []
-		window_size: number = 4;
-
-		// If the guitar is not tuned well, cents will be higher in 
-		// general. The better tuned the guitar, the tighter cent control we can 
-		// have. 
-		cents: number[] = []
-		cents_window_size: number = 10;
-		cents_buffer: number = 10;
-		
-		constructor(threshold: number, freq_min: number, freq_max: number, sampleRate: number, tuning: any = null) {
-			const filters = setBits(0, 1, 2, 3, 4, 5); // highpass, notch50, notch60, notch100, notch120, lowpass
-			// const block = 4096 * fftBlockSizeMultiplier;
-			const block = 16384 / 2; // TODO: needs more experimentation
-			const quantum = 128;
-			const features = 0; // no features
-			super(
-				threshold, 
-				freq_min, 
-				freq_max, 
-				sampleRate, 
-				block, 
-				filters, 
-				features, 
-				quantum, 
-				tuning);
-		}
-
-		push(chunk: Float32Array): number | null {
-			const pitch = this.detect(chunk);
-			if (pitch) {
-
-				this.cents.push(Math.abs(pitch.tuningTo.cents));
-				if (this.cents.length > this.cents_window_size) {
-					this.cents.shift();
-				}
-				const avg_cents = this.cents.reduce((a, b) => a + b, 0) / this.cents.length;
-				const allow_cents = avg_cents + this.cents_buffer;
-				//console.log("cents:", pitch.tuningTo.cents, "allow_cents:", allow_cents);
-				
-				// We do this to exclude outliers from the string selection process.
-				const is_within_bounds = Math.abs(pitch.tuningTo.cents) < allow_cents;
-
-				if (is_within_bounds) {
-					this.window.push(pitch.tuningTo.freq);
-					if (this.window.length > this.window_size) {
-						this.window.shift();
-					}
-					if (this.window.length > this.window_size / 2) {
-						return mostCommon(this.window);
-					}
-				}
-			}
-			return null;
-		}
-	}
-	
-	type TuningPreset = {
-		id: string;
-		label: string;
-		note_names: string[];
-		freqs: number[];
-		detectors: Map<number, PitchDetector>;
-		stringDetector: StringDetector | null;
-	};
-
-	/* Instrument presets - different instruments need different processing */
-	type InstrumentPresetType = 'acoustic' | 'electric-clean' | 'electric-distorted' | 'classical' | 'bass' | 'extended-range';
-
-	const INSTRUMENT_PRESETS: { id: InstrumentPresetType; label: string; description: string }[] = [
-		{ id: 'acoustic', label: 'Acoustic', description: 'Standard acoustic guitar' },
-		{ id: 'electric-clean', label: 'Electric (Clean)', description: 'Electric guitar, clean tone' },
-		{ id: 'electric-distorted', label: 'Electric (Distorted)', description: 'Electric guitar with distortion/overdrive' },
-		{ id: 'classical', label: 'Classical/Nylon', description: 'Nylon string classical guitar' },
-		{ id: 'bass', label: 'Bass', description: 'Electric or acoustic bass' },
-		{ id: 'extended-range', label: 'Extended Range', description: '7/8 string guitars' },
-	];
-
-	/* Tuning selections */
-	const TUNINGS: TuningPreset[] = [
-		// Standard 6-string tunings
-		{
-			id: 'standard-e',
-			label: 'Standard E',
-			note_names: ['E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-			freqs: [82.41, 110.00, 146.83, 196.00, 246.94, 329.63],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'flat-e',
-			label: 'Eb / Half-step Down',
-			note_names: ['Eb2', 'Ab2', 'Db3', 'Gb3', 'Bb3', 'Eb4'],
-			freqs: [77.78, 103.83, 138.59, 185.00, 233.08, 311.13],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'drop-d',
-			label: 'Drop D',
-			note_names: ['D2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-			freqs: [73.42, 110.00, 146.83, 196.00, 246.94, 329.63],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'd-standard',
-			label: 'D Standard (Full step down)',
-			note_names: ['D2', 'G2', 'C3', 'F3', 'A3', 'D4'],
-			freqs: [73.42, 98.00, 130.81, 174.61, 220.00, 293.66],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'open-g',
-			label: 'Open G',
-			note_names: ['D2', 'G2', 'D3', 'G3', 'B3', 'D4'],
-			freqs: [73.42, 98.00, 146.83, 196.00, 246.94, 293.66],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'dadgad',
-			label: 'DADGAD',
-			note_names: ['D2', 'A2', 'D3', 'G3', 'A3', 'D4'],
-			freqs: [73.42, 110.00, 146.83, 196.00, 220.00, 293.66],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		// 7-string guitar tunings
-		{
-			id: '7-string-standard',
-			label: '7-String Standard (B)',
-			note_names: ['B1', 'E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-			freqs: [61.74, 82.41, 110.00, 146.83, 196.00, 246.94, 329.63],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: '7-string-drop-a',
-			label: '7-String Drop A',
-			note_names: ['A1', 'E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-			freqs: [55.00, 82.41, 110.00, 146.83, 196.00, 246.94, 329.63],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		// 8-string guitar tuning
-		{
-			id: '8-string-standard',
-			label: '8-String Standard (F#)',
-			note_names: ['F#1', 'B1', 'E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-			freqs: [46.25, 61.74, 82.41, 110.00, 146.83, 196.00, 246.94, 329.63],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		// Ukulele
-		{
-			id: 'ukulele-gcea',
-			label: 'Ukulele GCEA',
-			note_names: ['G4', 'C4', 'E4', 'A4'],
-			freqs: [392.00, 261.63, 329.63, 440.00],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		// Bass tunings
-		{
-			id: 'bass-e',
-			label: 'Bass 4-String EADG',
-			note_names: ['E1', 'A1', 'D2', 'G2'],
-			freqs: [41.20, 55.00, 73.42, 98.00],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'bass-5-string',
-			label: 'Bass 5-String BEADG',
-			note_names: ['B0', 'E1', 'A1', 'D2', 'G2'],
-			freqs: [30.87, 41.20, 55.00, 73.42, 98.00],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-		{
-			id: 'bass-drop-d',
-			label: 'Bass Drop D',
-			note_names: ['D1', 'A1', 'D2', 'G2'],
-			freqs: [36.71, 55.00, 73.42, 98.00],
-			detectors: new Map<number, PitchDetector>(),
-			stringDetector: null
-		},
-	];
-	
 	// Variables
 	const buildVersion =
 		(browser ? PUBLIC.PUBLIC_BUILD_VERSION : undefined)
 		?? `dev-${new Date().toISOString()}`;
-	const isDev = buildVersion.startsWith('dev-');
-	let devUpdateTimer: any = null;
-
 	/* Tooltip visibility */
 	let open = false;
 
 	let sampleRate = -1;
 
-	// Performance metrics
-	// Budget = time between consecutive audio callbacks. Processing time should be < 50 % of the buffer duration to leave head‑room.
-	// Todo: measure the buffer duration
-	let algoPerformance_1 = -1;
-	let algoPerformance_2 = -1;
-	let drawPerformance = -1;
-
-	// These values should come from config.yaml
-	// or similar, but for now we hardcode them
-	const threshold = 0.1;
-	// const freq_min = 60;
-	// const freq_max = 500;
-
-	const stringFftRefine = false;
-	const pitchFftRefine = true;
-
-	// FFT refinement requires large block sizes.
-	// Keep the analysis window long enough for stable low-string FFT refinement,
-	// but use overlapping hops so the UI is not limited by full-window latency.
-	const fftBlockSizeMultiplier = 4;
-	const detectionHop = 1024;
-
+	let analysisMs = 0;
 	import { guides, origin } from '$lib/guides';
 	import type { PageData } from './$types';
 	export let data: PageData;
 	const guide = data.guide;
-	const notes = TUNINGS.find(t => t.id === guide.id)!.note_names.join(' · ');
+	const initialNotes = TUNINGS.find(t => t.id === guide.id)!.note_names.join(" · ");
 	const title = guide.heading + ' | No-Fuzz';
 	const description = guide.slug
-		? `${guide.heading} for ${notes}. ${guide.tip}`
+		? `${guide.heading} for ${initialNotes}. ${guide.tip}`
 		: 'Tune guitar, bass or ukulele with your microphone. Free online tuner with standard and alternate tunings, no ads or signup. Audio stays on your device.';
 	let tuning = guide.id;
 	let instrumentPreset: InstrumentPresetType = guide.preset;
@@ -334,67 +52,8 @@
 	let canvas_debug: HTMLCanvasElement | null = null;
 	let ctx_debug: CanvasRenderingContext2D | null = null;
 
-	// Get instrument-specific configuration
-	function getInstrumentConfig(preset: InstrumentPresetType) {
-		const configs: Record<InstrumentPresetType, {
-			enableAgc: boolean;
-			enableHarmonicCorrection: boolean;
-			targetRms: number;
-			blockMultiplier: number;
-			extraFeatures: number; // bits 3,4,5 for AGC, harmonic, octave correction
-		}> = {
-			'acoustic': {
-				enableAgc: false,
-				enableHarmonicCorrection: false,
-				targetRms: 0.1,
-				blockMultiplier: 1.0,
-				extraFeatures: 0b000000, // No extra features
-			},
-			'electric-clean': {
-				enableAgc: true,
-				enableHarmonicCorrection: true,
-				targetRms: 0.1,
-				blockMultiplier: 1.0,
-				extraFeatures: 0b011000, // AGC + Harmonic correction
-			},
-			'electric-distorted': {
-				enableAgc: true,
-				enableHarmonicCorrection: true,
-				targetRms: 0.15,
-				blockMultiplier: 2.0,
-				extraFeatures: 0b111000, // AGC + Harmonic + Octave correction
-			},
-			'classical': {
-				enableAgc: true,
-				enableHarmonicCorrection: false,
-				targetRms: 0.08,
-				blockMultiplier: 1.5,
-				extraFeatures: 0b001000, // AGC only
-			},
-			'bass': {
-				enableAgc: true,
-				enableHarmonicCorrection: true,
-				targetRms: 0.1,
-				blockMultiplier: 2.0,
-				extraFeatures: 0b111000, // All corrections
-			},
-			'extended-range': {
-				enableAgc: true,
-				enableHarmonicCorrection: true,
-				targetRms: 0.1,
-				blockMultiplier: 2.5,
-				extraFeatures: 0b111000, // All corrections
-			},
-		};
-		return configs[preset];
-	}
-
-	import { onMount, onDestroy } from 'svelte';
-	import { browser, dev } from '$app/environment';
-
-	let YinPitchDetector: any;
-	// Todo: use this from Rust instead of setBits
-	//let set_bits: any;
+	import { onMount } from 'svelte';
+	import { browser } from '$app/environment';
 
 	let canvas_container: HTMLDivElement | null = null;
 
@@ -416,7 +75,7 @@
 	}
 	
 	const DPR = browser ? window.devicePixelRatio || 1 : 1;
-	const radius = 200 * DPR;
+	let radius = 200 * DPR;
 
 	function drawScale() {
 		if (!canvas_static || !ctx_static || !canvas_container) {
@@ -428,6 +87,7 @@
 		// Set canvas dimensions
 
 		const { clientWidth: w, clientHeight: h } = canvas_container;
+		radius = Math.max(20, Math.min(200, w * 0.9 - h * 0.4 - 28)) * DPR;
 		
 		const pixW = Math.floor(w * DPR);
 		const pixH = Math.floor(h * DPR);
@@ -490,23 +150,12 @@
 			.getPropertyValue('--scale-fg').trim() || '#fff';
 
 	
-	let latestTuningTo = { note: "A" }; // whatever your app feeds in
-
-	/**
-	 * Call this whenever new pitch data arrives.
-	 * The needle will glide from its current position
-	 * to the new one instead of jumping.
-	 */
-	function updateIndicator(tuningTo:any, newCents:number) {
-		latestTuningTo = tuningTo;
-
-		// if the target changed, start / restart tween
-		if (newCents !== targetCents) {
-			startCents = currentCents;
-			targetCents = newCents;
-			tweenStart = performance.now();
-			requestAnimationFrame(tick);
-		}
+	let animation = 0;
+	function updateIndicator(newCents: number) {
+		startCents = currentCents;
+		targetCents = newCents;
+		tweenStart = performance.now();
+		if (!animation) animation = requestAnimationFrame(tick);
 	}
 	// ------------- Animation state -------------
 	let currentCents = 0;           // where the needle is right now
@@ -521,22 +170,21 @@
 	// ------------  Main animation loop ---------
 	function tick(now: number) {
 		// progress 0‥1
-		const t = Math.min(1, (now - tweenStart) / TWEEN_MS);
+		const t = Math.max(0, Math.min(1, (now - tweenStart) / TWEEN_MS));
 		const eased = easeOutCubic(t);
 
 		// lerp between the start value and the latest target
 		const centsNow = startCents + (targetCents - startCents) * eased;
 
-		drawIndicator(latestTuningTo, centsNow);   // <-- your original painter
+		drawIndicator(centsNow);
 
 		currentCents = centsNow;                   // keep state in sync
 
-		if (t < 1) requestAnimationFrame(tick);    // still gliding
+		animation = t < 1 ? requestAnimationFrame(tick) : 0;
 	}
 
-	// Function to draw the indicator at a specific value
-	// driven by signed cents (–50 … +50).
-	function drawIndicator(tuningTo: any, cents: number) {
+	// The full offset stays visible in the readout beyond the ±30-cent scale.
+	function drawIndicator(cents: number) {
 		if (!canvas_dynamic || !ctx_dynamic || !canvas_container) return;
 
 		// Helpers
@@ -548,74 +196,12 @@
 		ctx_dynamic.clearRect(0, 0, W, H);
 		const ctx = ctx_dynamic;
 
-		const midY   = H / 2;                 // horizontal centre line
-		const midX   = W / 2;                 // vertical mid
-		const range  = 50;                    // ± 50 ¢ span
-		const sign   = Math.sign(cents) || 1; // –1 for flat, +1 for sharp (treat 0 as +)
-		const absC   = Math.abs(cents);
-		const clampC = Math.min(range, absC);
-
-		// Note label
-		const NOTE_COLOR = absC <= 2 ? '#4CAF50' : getScaleColour();
-		const fillStyle = NOTE_COLOR;
-		ctx.font = `bold ${24 * DPR}px Arial`;
-		ctx.fillStyle = fillStyle;
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'alphabetic';
-
-		const metrics = ctx.measureText(tuningTo.note);
-		const ascent  = metrics.actualBoundingBoxAscent;
-		const descent = metrics.actualBoundingBoxDescent;
-		const yOffset = (ascent - descent) / 2;
-
-		const circleY = midY + H * 0.25 + 40 * DPR;
-		ctx.fillText(tuningTo.note, midX, circleY + yOffset);
-
-		// Colors for the indicator
+		const midX = W / 2;
+		const absC = Math.abs(cents);
 		const colour =
 			absC <= 2   ? '#4CAF50' :   // spot-on
 			absC <= 10  ? '#FFEB3B' :   // close
 						'#FF4C4C';    // off
-
-		// Arrows
-		// 1. Draw a single arrow pointing TOWARD the centre line
-		// 2. Draw a second arrow if the pitch is more than ±20 ¢ off
-		// 3. Don’t draw anything if the pitch is essentially perfect
-		if (absC > 1) {
-
-			// draw to center instead
-			let arrowX = midX
-			let arrowY = midY + H * 0.25;
-
-			const dx = H * 0.015;
-			const dy = H * 0.015;
-
-			// helper draws one arrow pointing TOWARD the centre line
-			const drawArrow = (shift: number, fill: string) => {
-				/*  shift is a positive distance
-					sign =  +1 if sharp, -1 if flat
-					We *subtract* sign so the apex flips sides               */
-				const baseX = arrowX - sign * shift;
-
-				ctx.beginPath();
-				ctx.moveTo(arrowX, arrowY - dy);         // tip (near tick)
-				ctx.lineTo(baseX, arrowY);              // apex (points inward)
-				ctx.lineTo(arrowX, arrowY + dy);
-				ctx.closePath();
-				ctx.fillStyle = fill;
-				ctx.fill();
-			};
-
-			drawArrow(dx, colour);
-
-			// extra arrow beyond ±20 ¢
-			if (absC > 20) {
-				let origX = arrowX;
-				arrowX -= sign * dx / 2; // shift the tip to the right
-				drawArrow(dx + H * 0.003, '#FF5E5E');
-				arrowX = origX; // reset the tip
-			}
-		}
 
 		function drawNeedle(cents:number, centerX:number, centerY:number, length:number, colour:string) {
 			// Clamp cents to the expected range
@@ -680,7 +266,7 @@
 		drawNeedleTipTicks(midX, needleY, length);
 		drawNeedle(cents, midX, needleY, length, colour);
 		
-		const white = NOTE_COLOR;
+
 		length = (drawScaleYMax - drawScaleYMin) * .9;
 		drawNeedle(cents, midX, needleY, length, getScaleColour());
 	}
@@ -948,337 +534,203 @@
 		canvas_dynamic.width = pixW;
 		canvas_dynamic.height = pixH;
 		ctx_dynamic.clearRect(0, 0, pixW, pixH);
-		particleCents = null;
-
-		// Testing
-		if (isDev) {
-			// const tuningTo = { note: 'E2', freq: 82.41 };
-			// particleCents = -10;
-			// updateIndicator(tuningTo, particleCents);
-			if (devUpdateTimer) {
-				clearInterval(devUpdateTimer);
-			}
-			const tuningTo = { note: 'E2', freq: 82.41 };
-			
-			particleCents = -30;
-
-			const STEP   = 10;
-			const LIMIT  = 30;
-			const PERIOD = 1000;
-
-			let direction = 1;    // 1 = upward, -1 = downward triangle wave
-
-			devUpdateTimer = setInterval(() => {
-				particleCents = (particleCents ?? 0) + STEP * direction;
-				updateIndicator(tuningTo, particleCents);
-				// flip direction at the edges
-				if (particleCents >=  LIMIT || particleCents <= -LIMIT) {
-					direction *= -1;
-				}
-			}, PERIOD);
-
-			// particleCents = 20;
-			// updateIndicator(tuningTo, particleCents);
-		}
+		if (particleCents !== null) drawIndicator(particleCents);
 	}
 
-	async function loadWasm() {
-		if (!browser) return;
-		const pkg = await import('$lib/no_fuzz_tuner/pkg/nofuzz_tuner_lib.js');
-		await pkg.default();
-		YinPitchDetector = pkg.YinPitchDetector;
-		// Todo: use this from Rust instead of setBits
-		// set_bits = pkg.set_bits_js;
+	type MicState = 'idle' | 'starting' | 'listening' | 'error';
+	let state: MicState = 'idle';
+	let errorMessage = '';
+	let stream: MediaStream | undefined;
+	let worker: Worker | undefined;
+	let revision = 0;
+	let attempt = 0;
+	let locked = -1;
+	let active = -1;
+	let completed: number[] = [];
+	let stableFrom = 0;
+	let candidate = -1;
+	let lastReading = 0;
+	let consecutive = 0;
+	let readings: number[] = [];
+	let weak = false;
+	let clearTimer: ReturnType<typeof setTimeout>;
+	let startTimer: ReturnType<typeof setTimeout>;
+	$: selected = TUNINGS.find(t => t.id === tuning)!;
+	$: currentGuide = guides.find(g => g.id === tuning)!;
+	$: notes = selected.note_names.join(' · ');
+	$: inTune = particleCents !== null && Math.abs(particleCents) <= 2;
+	$: advice = particleCents === null ? '' : inTune ? 'In tune' : particleCents < 0 ? 'Flat · Tune up' : 'Sharp · Tune down';
 
-		// add all tunings to the package
-		for (const tuning of TUNINGS) {
-			const freqs = new Float64Array(tuning.freqs);
-			pkg.add_tuning(
-				tuning.id, 
-				tuning.label,
-				tuning.note_names,
-				freqs);
-			tuning.detectors = new Map<number, PitchDetector>();
-		}
-
-		const t2 = pkg.get_tunings();
-		console.log('tunings', t2);
+	function clearReading() {
+		clearTimeout(clearTimer);
+		cancelAnimationFrame(animation);
+		animation = 0;
+		active = -1;
+		candidate = -1;
+		readings = [];
+		stableFrom = 0;
+		particleCents = currentDetectedFreq = null;
+		lastRms = lastConfidence = 0;
+		currentCents = targetCents = 0;
+		resetCanvas();
 	}
 
-	async function unlockAudio(ctx: AudioContext | null) {
-		if (!ctx) return;                 // guard
-		if (ctx.state === 'suspended') {
-			try { await ctx.resume(); } catch {/* ignore */}
-		}
-
-		/* ✨ Re-assign (even to the same object) to trigger an update */
-		audioContext = ctx;
+	function configure(port?: MessagePort) {
+		clearReading();
+		weak = false;
+		frequencyHistory = [];
+		const config = TUNINGS.find(t => t.id === tuning)!;
+		worker?.postMessage({ revision: ++revision, rate: sampleRate, preset: instrumentPreset,
+			tuning: config, port }, port ? [port] : []);
 	}
 
-	async function run() {
-		audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+	function changePreset(id: string) {
+		instrumentPreset = id as InstrumentPresetType;
+		completed = [];
+		configure();
+	}
 
-		/* listen once for any tap/click/keydown */
-		['click', 'touchstart', 'keydown'].forEach(evt =>
-			window.addEventListener(evt, () => unlockAudio(audioContext!), { once: true, passive: true })
-		);
-		await audioContext.resume();
-		await audioContext.audioWorklet.addModule(workletURL);
-
-		sampleRate = audioContext.sampleRate; 
-
-		// microphone
-		const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		input = audioContext.createMediaStreamSource(stream);
-
-		// zero‑gain node so we don’t echo the mic to the speakers
-		const silence = audioContext.createGain();
-		silence.gain.value = 0;
-
-		workletNode = new AudioWorkletNode(audioContext, 'pitch-worklet', {
-			numberOfInputs: 1,
-			channelCount: 1
-		});
-
-		// wiring: mic → worklet → (silent) destination
-		input.connect(workletNode);
-		workletNode.connect(silence).connect(audioContext.destination);
-
-		const quantum = 128;
-		let selected_freq = 82.41; // default: E2
-
-		function resetDetector(detector: PitchDetector) {
-			detector.detector.reset_streaming_state();
+	function changeTuning(id: string) {
+		const next = guides.find(g => g.id === id)!;
+		if (next.preset !== 'acoustic' || instrumentPreset === 'bass' || instrumentPreset === 'extended-range' || tuning === 'ukulele-gcea') {
+			instrumentPreset = next.preset;
 		}
+		tuning = id;
+		locked = -1;
+		completed = [];
+		configure();
+	}
 
-		function resetDetectors(detectors: Map<number, PitchDetector>) {
-			for (const [key, detector] of detectors.entries()) {
-				resetDetector(detector);
-			}
+	function acceptPitch(freq: number) {
+		const offsets = selected.freqs.map(f => 1200 * Math.log2(freq / f));
+		const index = locked >= 0 ? locked : offsets.reduce((best, x, i) =>
+			Math.abs(x) < Math.abs(offsets[best]) ? i : best, 0);
+		const cents = offsets[index];
+		if (Math.abs(cents) > 400) return;
+		// Hold the previous display through isolated octave errors and attack noise.
+		const now = performance.now();
+		if (candidate !== index || now - lastReading > 120) {
+			candidate = index;
+			consecutive = 0;
+			readings = [];
+			stableFrom = 0;
 		}
-		// Small helper:
-		function nextPow2(x:number) { return 1 << (32 - Math.clz32(x - 1)); }
-
-		// Block‑size chooser:
-		function blockSize(freq:number, sampleRate:number, periods = 3, min = 1024, max = 8192) {
-			const raw = periods * sampleRate / freq;          // cycles-based length
-			const pow2 = nextPow2(raw);                       // round‑up
-			return Math.max(min, Math.min(pow2, max));        // clamp to sane range
+		lastReading = now;
+		readings.push(cents);
+		if (readings.length > 3) readings.shift();
+		// Confirm changes for two extra frames while the old string rings out.
+		const switching = active !== -1 && active !== index;
+		consecutive++;
+		if (consecutive < (switching ? 5 : 3)) return;
+		if (Math.max(...readings) - Math.min(...readings) > 35) {
+			consecutive = 0;
+			stableFrom = 0;
+			return;
 		}
-		// ± windowSizeCents around `f0`
-		function freqBounds(f0:number, windowSizeCents = 120) {          // ±120 ¢ = ±1.2 sem
-			const ratio = Math.pow(2, windowSizeCents / 1200);     // cents → ratio
-			return [f0 / ratio, f0 * ratio];
+		clearTimeout(clearTimer);
+		clearTimer = setTimeout(clearReading, 450);
+		const median = [...readings].sort((a,b) => a-b)[1];
+		active = index;
+		particleCents = median;
+		weak = false;
+		if (Math.abs(median) <= 2 && lastConfidence >= 0.6) {
+			stableFrom ||= now;
+			if (now - stableFrom >= 350 && !completed.includes(index)) completed = [...completed, index];
+		} else {
+			stableFrom = 0;
+			if (Math.abs(median) > 5 && completed.includes(index)) completed = completed.filter(i => i !== index);
 		}
+		currentDetectedFreq = freq;
+		addFrequencyToHistory(freq, lastConfidence);
+		if (debugCanvasVisible) drawDebugGraph();
+		updateIndicator(median);
+	}
 
-		// console.log('generic settings')
-		// console.log('- sample rate:', sampleRate);
-		// console.log('- quantum:', quantum);
+	function stop() {
+		attempt++;
+		clearTimeout(startTimer);
+		clearReading();
+		worker?.terminate();
+		worker = undefined;
+		input?.disconnect();
+		workletNode?.disconnect();
+		stream?.getTracks().forEach(track => track.stop());
+		stream = undefined;
+		void audioContext?.close();
+		audioContext = null;
+		state = 'idle';
+		weak = false;
+	}
 
-		// Build string specific detectors with instrument preset support
-		function buildDetectors(preset: InstrumentPresetType) {
-			const instConfig = getInstrumentConfig(preset);
-			TUNINGS.forEach(tuning => {
-			const freqs = tuning.freqs;
-			let stringFilter = setBits(0, 5);
-			console.log('-------------------------------------');
-			console.log('settings for tuning', tuning.id);
-			for (const freq of freqs) {
-				// Rough table to determine block size.
-				// Note		Freq (Hz)	Block Size @ 44.1 kHz
-				// E2		82.41		8192 (≈186 ms window)
-				// A2		110.00		6144
-				// D3		146.83		4096
-				// G3		196.00		3072
-				// B3		246.94		2048
-				// E4		329.63		2048 or even 1024
-				// Block size with instrument-specific multiplier
-				let bl = blockSize(freq, sampleRate) * fftBlockSizeMultiplier * instConfig.blockMultiplier;
-				const [fMin, fMax] = freqBounds(freq, 120);
-				// Base features + instrument-specific extras (bits 3,4,5)
-				let features = setBits(0) | instConfig.extraFeatures;
-				let avgBufferSize = 3;
-				let alpha = 0.4;
+	function fail(message: string) {
+		stop();
+		errorMessage = message;
+		state = 'error';
+	}
 
-				// G3 (196 Hz) - problematic string with rich harmonics
-				if (Math.abs(freq - 196.00) < 1) {
-					alpha = 0.3;
-					features = setBits(0, 2) | instConfig.extraFeatures;
-					bl = blockSize(freq, sampleRate, 4) * fftBlockSizeMultiplier * instConfig.blockMultiplier;
-				}
-				// Low E2 (82 Hz)
-				else if (Math.abs(freq - 82.41) < 1) {
-					features = setBits(0, 2) | instConfig.extraFeatures;
-					bl = blockSize(freq, sampleRate, 4) * fftBlockSizeMultiplier * instConfig.blockMultiplier;
-				}
-				// D3 (147 Hz)
-				else if (Math.abs(freq - 146.83) < 1) {
-					features = setBits(0, 1, 2) | instConfig.extraFeatures;
-					avgBufferSize = 3;
-					bl = blockSize(freq, sampleRate, 4) * fftBlockSizeMultiplier * instConfig.blockMultiplier;
-				}
-				// Extended range: Very low frequencies (7/8 string, 5-string bass)
-				else if (freq < 65) {
-					features = setBits(0, 1, 2) | instConfig.extraFeatures;
-					avgBufferSize = 5;
-					bl = Math.max(16384, blockSize(freq, sampleRate) * fftBlockSizeMultiplier * instConfig.blockMultiplier * 2);
-				}
-				// Bass strings (E1=41Hz to G2=98Hz)
-				else if (freq < 100) {
-					features = setBits(0, 1, 2) | instConfig.extraFeatures;
-					avgBufferSize = 4;
-					bl = blockSize(freq, sampleRate) * fftBlockSizeMultiplier * instConfig.blockMultiplier * 1.5;
-				}
-
-				console.log('- string', tuning.note_names[freqs.indexOf(freq)], 'preset:', preset);
-				console.log('  freq:', freq, 'block:', bl, 'features:', features.toString(2));
-
-				const detector = new PitchDetector(
-					threshold,
-					fMin,
-					fMax,
-					sampleRate,
-					bl,
-					stringFilter,
-					features,
-					quantum,
-					tuning,
-					avgBufferSize,
-					alpha,
-					detectionHop);
-
-				// Set expected frequency for octave correction
-				detector.detector.set_expected_freq(freq);
-				// Configure instrument-specific AGC
-				if (instConfig.enableAgc) {
-					detector.detector.set_agc(true, instConfig.targetRms);
-				}
-				// Configure harmonic correction
-				if (instConfig.enableHarmonicCorrection) {
-					detector.detector.set_harmonic_correction(true);
-				}
-
-				detector.add_string_filter(freq);
-				tuning.detectors.set(freq, detector);
-			}
-			// String detector with extended range for low frequencies
-				const minFreq = Math.min(...freqs);
-				const maxFreq = Math.max(...freqs);
-				const lowBuffer = minFreq < 50 ? 20 : 30;
-				const sd_freq_min = Math.max(20, minFreq - lowBuffer);
-				const sd_freq_max = maxFreq + 30;
-				tuning.stringDetector = new StringDetector(threshold, sd_freq_min, sd_freq_max, sampleRate, tuning);
-			});
-		}
-
-		// Initial build with current preset
-		buildDetectors(instrumentPreset);
-
-		let selectedTuning = tuning;
-		let selectedPreset = instrumentPreset;
-		let tuningObject = TUNINGS.find(t => t.id === tuning) || TUNINGS[0];
-
-		let algo1_Array: number[] = [];
-		let algo2_Array: number[] = [];
-		let draw_Array: number[] = [];
-
-		const TIMEOUT_MS = 3000;
-		let lastSampleTime = performance.now();
-
-		workletNode.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
-			const chunk = data; // 128 samples
-
-			// Check if tuning or instrument preset changed
-			if (tuning !== selectedTuning || instrumentPreset !== selectedPreset) {
-				console.log('Config changed - tuning:', tuning, 'preset:', instrumentPreset);
-				// Rebuild detectors if preset changed
-				if (instrumentPreset !== selectedPreset) {
-					buildDetectors(instrumentPreset);
-					selectedPreset = instrumentPreset;
-				}
-				const t2 = TUNINGS.find(t => t.id === tuning) || TUNINGS[0];
-				resetDetectors(t2.detectors);
-				selectedTuning = t2.id;
-				tuningObject = t2;
-				resetCanvas();
-				particleCents = null;
-				drawScale();
-			}
-
-			if (!tuningObject.stringDetector) {
-				console.error('String detector not found');
+	async function start() {
+		if (!navigator.mediaDevices?.getUserMedia) return fail('Microphone unavailable. Open this site in Safari or Chrome over HTTPS.');
+		const id = ++attempt;
+		completed = [];
+		state = 'starting';
+		try {
+			const ctx = audioContext = new AudioContext();
+			await ctx.resume();
+			if (attempt !== id) return;
+			const mic = await navigator.mediaDevices.getUserMedia({ audio: {
+				echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1
+			}});
+			if (attempt !== id) {
+				mic.getTracks().forEach(t => t.stop());
 				return;
 			}
-
-			if (lastSampleTime + TIMEOUT_MS < performance.now()) {
-				// no audio for a while, reset the detector
-				if (!isDev) {
-					resetCanvas();
-					particleCents = null;
-				}
-				lastSampleTime = performance.now();
-			}
-
-			let start = performance.now();
-			const selectedString = tuningObject.stringDetector.push(chunk);
-			if (selectedString) {
-				algo1_Array.push(performance.now() - start);
-				if (algo1_Array.length > 10) {
-					algoPerformance_1 = algo1_Array.reduce((a, b) => a + b, 0) / algo1_Array.length;
-					algo1_Array = [];
-				}
-				if (selectedString !== selected_freq) {
-					resetDetectors(tuningObject.detectors);
-				}
-				selected_freq = selectedString;
-				//console.log(selectedString);
-			}
-
-			const detector = tuningObject.detectors.get(selected_freq);
-			if (detector) {
-				start = performance.now();
-				const pitch = detector.detect(chunk);
-				if (pitch) {
-					algo2_Array.push(performance.now() - start);
-					if (algo2_Array.length > 10) {
-						algoPerformance_2 = algo2_Array.reduce((a, b) => a + b, 0) / algo2_Array.length;
-						algo2_Array = [];
-					}
-
-					const tuningTo = pitch.tuningTo;
-					const cents = tuningTo.cents;
-
-					// Capture confidence and RMS for quality feedback
-					lastConfidence = pitch.confidence ?? 1.0;
-					lastRms = pitch.rms ?? 0;
-
-					// Add to debug frequency history
-					currentDetectedFreq = pitch.freq;
-					addFrequencyToHistory(pitch.freq, lastConfidence);
-					if (debugCanvasVisible) {
-						drawDebugGraph();
-					}
-
-					start = performance.now();
-					resetCanvas();
-					particleCents = cents;
-					updateIndicator(tuningTo, cents);
-					draw_Array.push(performance.now() - start);
-					if (draw_Array.length > 10) {
-						drawPerformance = draw_Array.reduce((a, b) => a + b, 0) / draw_Array.length;
-						draw_Array = [];
-					}
-					lastSampleTime = performance.now();
-				}
-			}
-		};
+			stream = mic;
+			mic.getAudioTracks()[0].onended = () => {
+				if (attempt === id) fail('Microphone disconnected. Reconnect it and try again.');
+			};
+			const failed = () => {
+				if (attempt === id) fail('Audio processing stopped. Try starting the tuner again.');
+			};
+			startTimer = setTimeout(failed, 15000);
+			await ctx.audioWorklet.addModule(workletURL);
+			if (attempt !== id) return;
+			sampleRate = ctx.sampleRate;
+			worker = new DetectorWorker();
+			worker.onerror = failed;
+			worker.onmessage = ({ data }) => {
+				if (attempt !== id) return;
+				if (data.error) return failed();
+				if (data.revision !== revision) return;
+				if (data.ready) {
+					clearTimeout(startTimer);
+					state = 'listening';
+				} else if (data.freq) {
+					lastConfidence = data.confidence;
+					lastRms = data.rms;
+					analysisMs = data.elapsed;
+					acceptPitch(data.freq);
+				} else weak = data.weak;
+			};
+			const channel = new MessageChannel();
+			configure(channel.port1);
+			workletNode = new AudioWorkletNode(ctx, 'pitch-worklet', { channelCount: 1, channelCountMode: 'explicit' });
+			workletNode.onprocessorerror = failed;
+			workletNode.port.postMessage(channel.port2, [channel.port2]);
+			input = ctx.createMediaStreamSource(mic);
+			const silence = ctx.createGain();
+			silence.gain.value = 0;
+			input.connect(workletNode).connect(silence).connect(ctx.destination);
+		} catch (error) {
+			if (attempt !== id) return;
+			const name = error instanceof Error ? error.name : '';
+			fail(name === 'NotAllowedError' ? 'Microphone blocked. Allow microphone access in site settings, then retry.'
+				: name === 'NotFoundError' ? 'No microphone found. Connect a microphone and retry.'
+				: 'Could not start audio. Check your microphone and close other apps using it.');
+		}
 	}
 
-	let containerRO: ResizeObserver;
-	let themeMQ: MediaQueryList;
-
 	// onMount logic
-	onMount(async () => {
+	onMount(() => {
 		canvas_container = document.getElementById('canvas_container') as HTMLDivElement;
 		canvas_static = document.getElementById('canvas_static')  as HTMLCanvasElement;
 		ctx_static = canvas_static?.getContext('2d') ?? null;
@@ -1294,32 +746,25 @@
 		resizeCanvas();
 
 		// watch container size changes
-		containerRO = new ResizeObserver(() => resizeCanvas());
+		const containerRO = new ResizeObserver(() => resizeCanvas());
 		containerRO.observe(canvas_container);
 		window.addEventListener('resize', resizeCanvas, { passive: true }); // fall back on window resize/orientation just in case
 
 		// watch OS light/dark toggle
-		themeMQ = window.matchMedia('(prefers-color-scheme: dark)');
+		const themeMQ = window.matchMedia('(prefers-color-scheme: dark)');
 		const handleThemeChange = () => {
 			drawScale(); // repaint static layer in new colours
 			resetCanvas(); // clear dynamic canvas, wait for next audio frame to arrive and redraw
 		};
-		themeMQ.addEventListener('change', handleThemeChange); // modern browsers
-		if (!themeMQ.addEventListener) themeMQ.addListener(handleThemeChange); // legacy Safari / old Edge
-
-		// load WebAssembly + start microphone & pitch loop
-		await loadWasm();
-		await run();
-	});
-
-	// tidy up if the component unmounts 
-	onDestroy(() => {
-		workletNode?.disconnect();
-		input?.disconnect();
-		audioContext?.close();
-		if (devUpdateTimer) {
-			clearInterval(devUpdateTimer);
-		}
+		themeMQ.addEventListener('change', handleThemeChange);
+		window.addEventListener('pagehide', stop);
+		return () => {
+			window.removeEventListener('pagehide', stop);
+			window.removeEventListener('resize', resizeCanvas);
+			themeMQ.removeEventListener('change', handleThemeChange);
+			containerRO.disconnect();
+			stop();
+		};
 	});
 </script>
 
@@ -1334,67 +779,73 @@
 
 <details>
 	<summary>Tuning guides</summary>
-	<h1>{guide.heading}</h1>
+	<h1>{currentGuide.heading}</h1>
 	<strong>{notes}</strong>
-	<p>{guide.tip}</p>
+	<p>{currentGuide.tip}</p>
 	<p>Allow microphone access and pluck one open string at a time. Tighten if flat or loosen if sharp until the needle centers. Audio stays on your device.</p>
 	<nav aria-label="Choose a tuning" data-sveltekit-reload>
 		{#each guides as g}
-			<a href={g.path} aria-current={g.id === guide.id ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
+			<a href={g.path} aria-current={g.id === tuning ? 'page' : undefined}>{g.slug ? g.heading : 'Standard E Guitar Tuner'}</a>
 		{/each}
 	</nav>
 </details>
 
-<section>
-	{#if audioContext && audioContext.state === 'suspended'}
-		<div
-			class="start-overlay"
-			role="button"
-			tabindex="0"
-			on:click={() => unlockAudio(audioContext)}
-			on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && unlockAudio(audioContext)}
-		>
-			Tap or press ⏎ to start tuner
-		</div>
-	{/if}
-    <div id="controls-container">
-        <div id="controls">
-			<label class="tuning-label">
-				<select
-					class="tuning-select"
-					bind:value={instrumentPreset}
-					title="Select your instrument type for optimized detection">
-					{#each INSTRUMENT_PRESETS as p}
-						<option value={p.id}>{p.label}</option>
-					{/each}
-				</select>
-			</label>
-			<label class="tuning-label">
-				<select
-					class="tuning-select"
-					bind:value={tuning}>
-					{#each TUNINGS as t}
-						<option value={t.id}>{t.label}</option>
-					{/each}
-				</select>
-			</label>
-		</div>
-    </div>
-	<!-- Signal quality indicator -->
-	{#if lastRms > 0}
-		<div class="signal-indicator" class:weak={lastRms < 0.02} class:good={lastRms >= 0.02 && lastConfidence > 0.6}>
-			{#if lastRms < 0.02}
-				<span class="signal-text">Weak signal - play louder</span>
-			{:else if lastConfidence < 0.5}
-				<span class="signal-text">Unstable - let note ring</span>
+<section aria-label="Instrument tuner">
+	<div id="controls">
+		<select class="tuning-select" aria-label="Instrument" value={instrumentPreset}
+			on:change={e => changePreset(e.currentTarget.value)}>
+			{#each INSTRUMENT_PRESETS as p}
+				<option value={p.id}>{p.label}</option>
+			{/each}
+		</select>
+		<select class="tuning-select" aria-label="Tuning" value={tuning}
+			on:change={e => changeTuning(e.currentTarget.value)}>
+			{#each TUNINGS as t}
+				<option value={t.id}>{t.label}</option>
+			{/each}
+		</select>
+	</div>
+	<div class="readout">
+		{#if state === 'listening'}
+			{#if particleCents !== null && active >= 0}
+				<strong class:success={inTune}>{selected.note_names[active]}</strong>
+				<span class="cents">{particleCents > 0.05 ? '+' : ''}{(Math.abs(particleCents) < 0.05 ? 0 : particleCents).toFixed(1)} ¢</span>
 			{/if}
-		</div>
-	{/if}
-	<div id="canvas_container">
+			<div role="status" class:success={inTune}>
+				{advice || (weak ? 'Weak signal · Move closer' : locked >= 0 ? 'Pluck ' + selected.note_names[locked] : 'Listening · Pluck one string')}
+			</div>
+		{:else if state === 'error'}
+			<div role="alert">{errorMessage}</div>
+			<button class="primary" on:click={start}>Retry microphone</button>
+		{:else if state === 'starting'}
+			<div role="status">Allow microphone access to tune</div>
+			<button class="secondary" on:click={stop}>Cancel</button>
+		{:else}
+			<button class="primary" on:click={start}>Start tuner</button>
+			<small>Microphone audio stays on your device</small>
+		{/if}
+	</div>
+	<div id="canvas_container" aria-hidden="true">
 		<PitchParticles cents={particleCents} trailStrength={0} particleCount={50} transparent/>
 		<canvas id="canvas_static"></canvas>
 		<canvas id="canvas_dynamic"></canvas>
 	</div>
+	<div class="strings">
+		<div class="row" role="group" aria-label="Choose a string">
+			{#each selected.note_names as note, i}
+				<button class:active={active === i} class:done={completed.includes(i)}
+					aria-label={note + (completed.includes(i) ? ' tuned' : '')} aria-pressed={locked === i}
+					on:click={() => { locked = locked === i ? -1 : i; clearReading(); }}>
+					{note}{#if completed.includes(i)}<span aria-hidden="true">✓</span>{/if}
+				</button>
+			{/each}
+		</div>
+		<button class="secondary" aria-pressed={locked === -1} on:click={() => { locked = -1; clearReading(); }}>
+			{locked < 0 ? 'Auto · Tap a string to lock' : selected.note_names[locked] + ' locked · Return to auto'}
+		</button>
+		{#if completed.length === selected.freqs.length}<div class="success" role="status">All strings tuned ✓</div>{/if}
+	</div>
+	{#if state === 'listening'}<button class="stop secondary" on:click={stop}>Stop mic</button>{/if}
 </section>
 
 <button
@@ -1403,7 +854,7 @@
 	on:mouseleave={() => { open = false; hideDebugGraph(); }}
 	on:focusin={() => { open = true; showDebugGraph(); }}
 	on:focusout={() => { open = false; hideDebugGraph(); }}
-	aria-describedby="build-id">
+	aria-label="Tuner diagnostics" aria-describedby={open ? "build-id" : undefined}>
 	<!--  tiny info icon (Heroicons "information-circle")  -->
 	<svg class="icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
 		<path fill-rule="evenodd"
@@ -1418,10 +869,7 @@
 			Sample rate: {sampleRate} Hz<br>
 			Confidence: {(lastConfidence * 100).toFixed(0)}%<br>
 			Signal (RMS): {(lastRms * 1000).toFixed(1)}<br><br>
-			Performance:<br>
-			 - String Detector: {Math.trunc(algoPerformance_1)} ms<br>
-			 - Pitch Detector: {Math.trunc(algoPerformance_2)} ms<br>
-			 - Draw: {Math.trunc(drawPerformance)} ms
+			Analysis: {analysisMs.toFixed(2)} ms
 		</div>
 	{/if}
 </button>
@@ -1455,38 +903,53 @@
 
 
 	section {
-		/* give it room to center inside */
-		height: 100svh;
-
-		display: flex;
-		flex-direction: column;
-		justify-content: center; /* center vertically */
-		align-items: center;
-	}
-
-	#canvas_container {
-		/* 80 % of the viewport width, 60 % of the viewport height */
-		width: 80vw;
-		height: 60svh;   /* ≈ “safe”, never pushes off-screen */
 		position: relative;
+		height: 100dvh;
+		display: grid;
+		grid-template-rows: auto 1fr 40% 1fr 4.5rem;
+		justify-items: center;
+		align-items: center;
+		font-family: system-ui, sans-serif;
+		--green: #086641;
 	}
-
-	@supports (height: 100dvh) {     /* Chrome / Safari ≥108, Firefox 113+ */
-		#canvas_container {
-			height: 60dvh;               /* tracks address-bar show/hide */
-		}
+	@media (prefers-color-scheme: dark) { section { --green: #86eab4; } }
+	#controls, .row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); }
+	#controls { width: min(96vw, 31rem); padding-top: 0.75rem; }
+	.tuning-select, section button {
+		background: var(--bg);
+		border: 1px solid var(--border);
+		color: var(--fg);
+		border-radius: 0.8rem;
+		font: inherit;
+		min-height: 44px;
+		cursor: pointer;
 	}
-
-	/* Make both canvases fill—and overlap—the container */
-	#canvas_container canvas {
-		position: absolute;
-		inset: 0; /* top:0; right:0; bottom:0; left:0; */
-		width: 100%;
-		height: 100%;
-		display: block;
+	.tuning-select { flex: 1; min-width: 0; padding: 0 0.6rem; font-size: 0.9rem; }
+	.tuning-select:last-child { flex-grow: 1.4; }
+	.readout, .strings { text-align: center; z-index: 1; }
+	.readout { font-size: clamp(16px, 2.4vh, 22px); max-width: min(92vw, 26rem); }
+	.readout strong { font-size: clamp(28px, 5vh, 48px); }
+	.cents { margin-left: 0.6rem; font-variant-numeric: tabular-nums; }
+	.readout small { display: block; font-size: 0.82rem; margin-top: 0.65rem; }
+	.readout button.primary { padding: 0.8rem 2rem; background: var(--fg); color: var(--bg); font-weight: 600; }
+	[role=alert] { font-size: 0.95rem; margin-bottom: 0.5rem; }
+	.success { color: var(--green); font-weight: 600; }
+	.row { width: min(96vw, 31rem); }
+	.row button { position: relative; flex: 1; min-width: 0; max-width: 3.75rem; font-size: clamp(13px, 3.5vw, 18px); padding: 0; }
+	.row button.active { outline: 2px solid var(--fg); outline-offset: -2px; }
+	.row button[aria-pressed=true] { background: var(--fg); color: var(--bg); }
+	.row .done span { position: absolute; right: -2px; top: -8px; background: var(--green); color: var(--bg); border-radius: 50%; width: 16px; font-size: 12px; }
+	section button.secondary { background: transparent; border: 0; font-size: 0.85rem; padding: 0 0.65rem; }
+	.stop { position: fixed; bottom: 1rem; right: 3.1rem; }
+	#canvas_container { width: min(96vw, 38rem); height: 100%; position: relative; }
+	#canvas_container canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+	@media (max-height: 550px) {
+		section { grid-template-rows: auto 1fr auto 3.5rem; grid-template-columns: 1fr 1fr; }
+		#controls, .strings { grid-column: 1 / -1; }
+		#canvas_container { width: 47vw; height: 38dvh; }
+		.readout { width: 47vw; }
+		.stop { bottom: 0.35rem; }
 	}
-
-
 	/* anchor button ----------------------------------- */
 	.info-btn {
 		position: fixed;
@@ -1535,113 +998,6 @@
 		white-space: nowrap;
 		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 		pointer-events: none;
-	}
-
-	/* tuning select */
-	/* ---------- Component styles ---------- */
-
-	#controls-container {
-		position: fixed;
-		top: 1rem;
-		right: 1rem;
-		display: flex;
-		justify-content: flex-end;
-		z-index: 100;
-	}
-
-	#controls {
-		padding: 5px;
-		background-color: transparent;
-		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-		justify-content: flex-end;
-	}
-
-	/* Signal quality indicator */
-	.signal-indicator {
-		position: fixed;
-		top: 1rem;
-		left: 50%;
-		transform: translateX(-50%);
-		padding: 0.4rem 0.8rem;
-		border-radius: 0.3rem;
-		font-size: 0.8rem;
-		z-index: 100;
-		opacity: 0.9;
-		transition: opacity 0.3s;
-	}
-
-	.signal-indicator.weak {
-		background: rgba(255, 152, 0, 0.9);
-		color: #000;
-	}
-
-	.signal-indicator.good {
-		opacity: 0;
-	}
-
-	.signal-text {
-		font-weight: 500;
-	}
-	
-	.tuning-label {
-		display: block;
-		color: var(--fg);
-		font-size: 0.9rem;
-	}
-
-	.start-overlay {
-		position: fixed;
-		inset: 0;
-		display: grid;
-		place-content: center;
-		background:var(--bg);
-		color: var(--fg);
-		font: 1.2rem/1 system-ui;
-		z-index: 10000;
-	}
-
-	/* 1. Reset browser chrome so we know what we’re styling */
-	.tuning-select {
-		color: var(--fg);                        /* text + caret colour */
-		font: inherit;
-		padding: 0.45rem 2.2rem 0.45rem 0.6rem;  /* room for the caret */
-		background: transparent;
-		border: none;
-		cursor: pointer;
-		transition: border 0.2s, box-shadow 0.2s;
-		text-align: right;
-		text-align-last: right;
-		appearance: none;           /* hide native arrow */
-		-webkit-appearance: none;   /* Safari */
-		position: relative;         /* anchor for ::after */
-
-		/* override any previous background-image: */
-		background-image: var(--caret-svg);
-		background-repeat: no-repeat;
-		background-position: right 0.7rem center;
-		background-size: 0.65rem;
-	}
-	/* Firefox still ignores text-align on <select>.
-	Trick is: flip writing direction, then flip text back. */
-	@supports (-moz-appearance: none) {
-		.tuning-select {
-			direction: rtl;
-			text-align: left;
-		}
-	}
-
-	/* focus & disabled tweaks */
-	.tuning-select:focus {
-		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent);
-	}
-
-	.tuning-select:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
 	}
 
 	/* Debug frequency graph */

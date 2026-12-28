@@ -15,30 +15,26 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the detailed pitch detection flow.
 
 ```mermaid
 flowchart TD
-    Mic[Microphone] --> Worklet[AudioWorklet<br/>128-sample Float32 chunks]
-    Worklet --> UI[Svelte frontend]
-    UI --> String[String detector<br/>choose active string]
-    UI --> Pitch[Per-string detector]
-    Pitch --> WASM[Rust/WASM streaming state]
-
-    subgraph WASM[Rust/WASM]
-        In[Incoming samples] --> Filter[AGC + filters<br/>once per sample]
-        Filter --> Ring[Raw + processed ring buffers]
-        Ring --> Hop[Hop counter<br/>run every N samples]
-        Hop --> Snapshot[Ordered sliding-window snapshot]
-        Snapshot --> Yin[YIN pitch estimate]
-        Yin --> FFT[FFT refinement]
-        FFT --> Smooth[Smoothing / stability]
-        Smooth --> Note[Closest tuning note + cents]
+    Mic[Microphone] --> Worklet[AudioWorklet]
+    Worklet -->|512 mono samples over MessageChannel| Worker[Web Worker]
+    Worker --> Filter
+    subgraph DSP[Rust and WebAssembly]
+        Filter[Anti-alias filter and decimation] --> Preset[Instrument filters and gain]
+        Preset --> Window[Overlapping sample windows]
+        Window --> YIN[Period estimation]
+        YIN -->|Periodic| FFT[Hann FFT peak refinement]
+        YIN -->|No reliable period| Harmonics[Check harmonic support near tuning targets]
+        FFT --> Result[Frequency, level and confidence]
+        Harmonics --> Result
     end
-
-    Note --> Result[PitchResult]
-    Result --> UIOut[Needle, note label,<br/>arrows, particles, debug graph]
+    Result --> Gate[Worker noise gate]
+    Gate --> UI[Choose nearest or locked string]
+    UI --> Display[Median cents, gauge and progress]
 ```
 
 ## Tech Stack
 
-Your browser handles everything. No data leaves your device.
+Your browser handles everything. Microphone audio stays on your device. The site uses GoatCounter for page visits.
 
 The core audio processing (frequency detection) is Rust + WebAssembly (WASM).
 

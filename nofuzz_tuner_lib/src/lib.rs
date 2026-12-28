@@ -31,6 +31,9 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
+mod browser;
+pub use browser::BrowserDetector;
+
 fn is_bit_set(value: usize, bit: u32) -> bool {
     (value & (1 << bit)) != 0
 }
@@ -429,8 +432,8 @@ fn find_closest_note(freq: f64, tuning: &str) -> Option<(String, f64, f64)> {
     let strings = tunings.get(tuning)?;
 
     let (note, target_freq) = strings.iter().min_by(|a, b| {
-        let da = (a.1 - freq).abs();
-        let db = (b.1 - freq).abs();
+        let da = (a.1 / freq).log2().abs();
+        let db = (b.1 / freq).log2().abs();
         // unwrap_or(Ordering::Equal), because in the context of min_by,
         // prevents a stray NaN (which YIN can produce if something weird
         // slips through)
@@ -689,6 +692,7 @@ impl Biquad {
 #[wasm_bindgen]
 pub struct YinPitchDetector {
     yin: yin::Yin,
+    fallback_range: Option<(f32, f32)>,
     sample_rate: usize,
     block: usize,
     filters: Vec<Biquad>,
@@ -842,6 +846,7 @@ impl YinPitchDetector {
 
         YinPitchDetector {
             yin,
+            fallback_range: None,
             sample_rate,
             block: buffer_len,
             filters,
@@ -916,6 +921,7 @@ impl YinPitchDetector {
 
         YinPitchDetector {
             yin,
+            fallback_range: None,
             sample_rate,
             block: buffer_len,
             filters,
@@ -1019,6 +1025,33 @@ impl PitchFindTrait for YinPitchDetector {
             return None;
         }
 
+        self.windowed_fft(samples);
+        let bin_resolution = self.sample_rate as f32 / len as f32;
+        let approx_bin = (approx_freq / bin_resolution).round() as usize;
+
+        // Ensure the bin is safely within bounds
+        if approx_bin < 2 || approx_bin >= len / 2 - 2 {
+            return None;
+        }
+
+        // YIN rounds periods to whole samples. Include half a sample of lag
+        // uncertainty at high frequencies, particularly after downsampling.
+        let radius =
+            (0.55 * approx_bin as f32 * approx_freq / self.sample_rate as f32).ceil() as usize;
+        let search_bins =
+            approx_bin.saturating_sub(radius).max(1)..=(approx_bin + radius).min(len / 2 - 1);
+
+        let (peak_bin, _) = search_bins
+            .map(|bin| (bin, self.fft_scratch[bin].norm()))
+            .max_by(|(_, mag_a), (_, mag_b)| mag_a.partial_cmp(mag_b).unwrap())?;
+
+        self.peak_frequency(peak_bin)
+    }
+}
+
+impl YinPitchDetector {
+    fn windowed_fft(&mut self, samples: &[f64]) {
+        let len = samples.len();
         // Apply Hann window to samples
         for (i, (&x, bin)) in samples.iter().zip(self.fft_scratch.iter_mut()).enumerate() {
             let hann_window =
@@ -1028,23 +1061,11 @@ impl PitchFindTrait for YinPitchDetector {
         }
 
         self.fft.process(&mut self.fft_scratch);
+    }
 
+    fn peak_frequency(&self, peak_bin: usize) -> Option<f32> {
+        let len = self.block;
         let bin_resolution = self.sample_rate as f32 / len as f32;
-        let approx_bin = (approx_freq / bin_resolution).round() as usize;
-
-        // Ensure the bin is safely within bounds
-        if approx_bin < 2 || approx_bin >= len / 2 - 2 {
-            return None;
-        }
-
-        // Find the actual local peak within ±1 bin around approx_bin
-        let search_bins = approx_bin.saturating_sub(1)
-            ..=(approx_bin + 1).min(self.fft_scratch.len().saturating_sub(1));
-
-        let (peak_bin, _) = search_bins
-            .map(|bin| (bin, self.fft_scratch[bin].norm()))
-            .max_by(|(_, mag_a), (_, mag_b)| mag_a.partial_cmp(mag_b).unwrap())?;
-
         // Guard: ensure we're not near the edge of the buffer
         if peak_bin < 1 || peak_bin + 1 >= self.fft_scratch.len() {
             return None;
@@ -1053,12 +1074,13 @@ impl PitchFindTrait for YinPitchDetector {
         let mag_curr = self.fft_scratch[peak_bin].norm();
         let mag_next = self.fft_scratch[peak_bin + 1].norm();
 
-        let denominator = mag_prev - 2.0 * mag_curr + mag_next;
+        // Three-bin Hann interpolation. The Hann main lobe is not parabolic.
+        let denominator = mag_prev + 2.0 * mag_curr + mag_next;
         if denominator.abs() < f32::EPSILON {
             return Some(peak_bin as f32 * bin_resolution);
         }
 
-        let delta = 0.5 * (mag_prev - mag_next) / denominator;
+        let delta = 2.0 * (mag_next - mag_prev) / denominator;
         let refined_bin = peak_bin as f32 + delta;
 
         Some(refined_bin * bin_resolution)
@@ -1173,18 +1195,24 @@ impl YinPitchDetector {
         }
 
         let estimated_freq = self.yin.estimate_freq(buf);
-        if estimated_freq != f64::INFINITY {
+        if estimated_freq.is_finite() || self.fallback_range.is_some() {
             let mut freq: f64 = -1.0;
 
             if is_bit_set(self.feature_mask, 0) {
                 // FFT refinement
-                let refined_freq = self.fft_refine_pitch(buf, estimated_freq as f32);
+                let refined_freq = if estimated_freq.is_finite() {
+                    self.fft_refine_pitch(buf, estimated_freq as f32)
+                } else {
+                    let (low, high) = self.fallback_range?;
+                    self.windowed_fft(buf);
+                    self.spectral_pitch(low, high, tuning)
+                };
                 if let Some(rf) = refined_freq {
                     freq = rf as f64;
 
                     // Apply harmonic correction if enabled
                     // This fixes cases where FFT locks onto 2nd/3rd harmonic instead of fundamental
-                    if self.enable_harmonic_correction {
+                    if self.enable_harmonic_correction && estimated_freq.is_finite() {
                         freq = harmonic_correction(freq, estimated_freq, 0.08);
                     }
                 }
@@ -1758,6 +1786,48 @@ mod tests {
         let reader = WavReader::open(path).expect("Failed to open WAV file");
         let spec = reader.spec();
         spec.sample_rate
+    }
+
+    #[test]
+    fn microphone_path_recognizes_recorded_open_strings() {
+        add_tunings();
+        for (file, expected) in [
+            ("E2.m4a", "E2"),
+            ("A.m4a", "A2"),
+            ("D3.wav", "D3"),
+            ("G3.wav", "G3"),
+            ("B_2.m4a", "B3"),
+            ("E4.wav", "E4"),
+            ("G3_22.m4a", "G3"),
+            ("E4_2.m4a", "E4"),
+        ] {
+            let path = format!("test_assets/{file}");
+            let (samples, rate) = if file.ends_with(".wav") {
+                (read_wav_as_f32(&path), wav_get_sample_rate(&path))
+            } else {
+                (read_m4a_as_f32(&path), m4a_get_sample_rate(&path))
+            };
+            let mut detector = super::BrowserDetector::new(
+                super::InstrumentPreset::Acoustic,
+                rate as usize,
+                82.41,
+                329.63,
+            );
+            let mut hits = 0;
+            let mut total = 0;
+            // Each clip includes a noisy lead-in. Check string identity over
+            // the first six seconds without assuming concert pitch.
+            for chunk in samples[..samples.len().min(6 * rate as usize)].chunks(512) {
+                if let Some(p) = detector.push(chunk, "standard-e") {
+                    total += 1;
+                    if p.tuning_to().note() == expected {
+                        hits += 1;
+                    }
+                }
+            }
+            println!("{file}: {hits}/{total} readings on {expected}");
+            assert!(hits >= 8 && hits * 2 > total, "{file}: {hits}/{total}");
+        }
     }
 
     #[test]
