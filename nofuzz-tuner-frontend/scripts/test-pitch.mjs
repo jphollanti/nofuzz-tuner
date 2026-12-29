@@ -82,3 +82,51 @@ for (const preset of [InstrumentPreset.Acoustic, InstrumentPreset.ElectricClean,
     }
     d.free();
 }
+
+// Phone speakers can attenuate the fundamental while leaving strong overtones.
+let state = 17;
+for (const rate of [44100,48000]) for (const f of [82.41,110,329.63,111.28,81.5,440]) {
+    const d = new BrowserDetector(InstrumentPreset.Acoustic,rate,82.41,329.63);
+    const errors = [];
+    for (let n=0; n<rate*1.6; n+=512) {
+        const input = Float32Array.from({length:512},(_,j)=>{
+            const w = 2*Math.PI*f*(n+j)/rate;
+            state = state*16807%2147483647;
+            if (f===440) return .1*Math.sin(w);
+            return .025*(.05*Math.sin(w)+.6*Math.sin(2*w)+.35*Math.sin(3*w)+
+                .2*Math.sin(4*w)+.35*(state/1073741824-1));
+        });
+        const v = d.push(input,'standard-e');
+        if (!v) continue;
+        if (n>rate*.3) errors.push(Math.abs(1200*Math.log2(v.freq/f)));
+        v.free();
+    }
+    d.free();
+    errors.sort((a,b)=>a-b);
+    const p95 = errors[Math.floor(errors.length*.95)];
+    if (f===440) assert.equal(errors.length,0,"Out-of-range A4 must not trigger an open string");
+    else assert.ok(errors.length >= 30 && p95 < 2, `Weak fundamental at ${f} Hz, ${rate} Hz sample rate: ${errors.length} readings, p95 ${p95} cents`);
+}
+
+// Ending a steady A2 must not leave a spurious pitch on the display.
+for (const rate of [44100,48000]) {
+    const d = new BrowserDetector(InstrumentPreset.Acoustic,rate,82.41,329.63);
+    const stop = rate * .8;
+    let hits = 0;
+    for (let n=0; n<rate; n+=512) {
+        const input = Float32Array.from({length:512},(_,j)=>{
+            const w = 2*Math.PI*110*(n+j)/rate;
+            const envelope = Math.max(0, Math.min(1, (stop-n-j)/(rate*.05)));
+            return .2*envelope*(Math.sin(w)+.6*Math.sin(2*w)+.35*Math.sin(3*w));
+        });
+        const v = d.push(input,'standard-e');
+        if (!v) continue;
+        if (n > rate*.4) {
+            assert.ok(Math.abs(1200*Math.log2(v.freq/110))<2, `A2 release at ${rate}: ${v.freq}`);
+            hits++;
+        }
+        v.free();
+    }
+    assert.ok(hits>=8);
+    d.free();
+}

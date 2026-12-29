@@ -277,6 +277,7 @@
 	let active = -1;
 	let completed: number[] = [];
 	let stableFrom = 0;
+	let driftFrom = 0;
 	let candidate = -1;
 	let lastReading = 0;
 	let consecutive = 0;
@@ -297,7 +298,7 @@
 		active = -1;
 		candidate = -1;
 		readings = [];
-		stableFrom = 0;
+		stableFrom = driftFrom = 0;
 		particleCents = null;
 		lastConfidence = 0;
 		currentCents = targetCents = 0;
@@ -361,7 +362,7 @@
 			candidate = index;
 			consecutive = 0;
 			readings = [];
-			stableFrom = 0;
+			stableFrom = driftFrom = 0;
 		}
 		lastReading = now;
 		readings.push(cents);
@@ -372,12 +373,24 @@
 		if (consecutive < (switching ? 5 : 3)) return;
 		if (Math.max(...readings) - Math.min(...readings) > 35) {
 			consecutive = 0;
-			stableFrom = 0;
+			stableFrom = driftFrom = 0;
 			return;
+		}
+		const median = [...readings].sort((a,b) => a-b)[1];
+		// A partial window at note release can skew the last few readings.
+		// Confirm drift before changing the display or undoing progress.
+		if (Math.abs(median) > 5) {
+			driftFrom ||= now;
+			stableFrom = 0;
+			if (active === index && inTune && now - driftFrom < 90) return;
+			if (now - driftFrom >= 200 && completed.includes(index)) {
+				completed = completed.filter(i => i !== index);
+			}
+		} else {
+			driftFrom = 0;
 		}
 		clearTimeout(clearTimer);
 		clearTimer = setTimeout(clearReading, 450);
-		const median = [...readings].sort((a,b) => a-b)[1];
 		active = index;
 		particleCents = median;
 		weak = false;
@@ -386,7 +399,6 @@
 			if (now - stableFrom >= 350 && !completed.includes(index)) completed = [...completed, index];
 		} else {
 			stableFrom = 0;
-			if (Math.abs(median) > 5 && completed.includes(index)) completed = completed.filter(i => i !== index);
 		}
 		updateIndicator(median);
 	}

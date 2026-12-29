@@ -164,3 +164,45 @@ impl YinPitchDetector {
         best
     }
 }
+
+impl YinPitchDetector {
+    // When a small speaker attenuates the fundamental, interpolating the
+    // bins around it measures mostly noise. Look for independent support
+    // from the second and third harmonics of the YIN period instead.
+    pub(super) fn refine_streaming_peak(&self, estimate: f32, bin: usize) -> Option<f32> {
+        let spectrum = &self.fft_scratch[..self.block / 2];
+        let energy: f32 = spectrum.iter().map(|x| x.norm_sqr()).sum();
+        let power = spectrum[bin].norm_sqr();
+        if power >= 0.025 * energy {
+            return self.peak_frequency(bin);
+        }
+
+        let step = self.sample_rate as f32 / self.block as f32;
+        let harmonic = |order: f32| {
+            let center = (estimate * order / step).round() as usize;
+            let radius = (center as f32 * 0.025).ceil() as usize;
+            let peak = (center.saturating_sub(radius).max(1)
+                ..=(center + radius).min(spectrum.len() - 2))
+                .max_by_key(|&i| spectrum[i].norm_sqr().to_bits())?;
+            let strength = spectrum[peak].norm_sqr();
+            if strength < 0.02 * energy
+                || strength <= spectrum[peak - 1].norm_sqr()
+                || strength <= spectrum[peak + 1].norm_sqr()
+            {
+                return None;
+            }
+            Some(self.peak_frequency(peak)? / order)
+        };
+        if let (Some(second), Some(third)) = (harmonic(2.), harmonic(3.)) {
+            if (second / third - 1.).abs() < 0.008 {
+                return Some((second + third) * 0.5);
+            }
+        }
+        // A single out-of-range tone can produce a spurious longer period.
+        // Never refine that period using just the spectral leakage.
+        if power < 0.001 * energy {
+            return None;
+        }
+        self.peak_frequency(bin)
+    }
+}

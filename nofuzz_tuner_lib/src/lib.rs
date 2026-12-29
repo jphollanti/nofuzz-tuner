@@ -1045,6 +1045,10 @@ impl PitchFindTrait for YinPitchDetector {
             .map(|bin| (bin, self.fft_scratch[bin].norm()))
             .max_by(|(_, mag_a), (_, mag_b)| mag_a.partial_cmp(mag_b).unwrap())?;
 
+        if let Some((low, high)) = self.fallback_range {
+            let refined = self.refine_streaming_peak(approx_freq, peak_bin)?;
+            return (low..=high).contains(&refined).then_some(refined);
+        }
         self.peak_frequency(peak_bin)
     }
 }
@@ -1170,6 +1174,13 @@ impl YinPitchDetector {
             &mut self.processed_scratch,
         );
         let original_rms = calculate_rms(&self.raw_scratch);
+        // A window that straddles note release can look periodic but its
+        // truncated waveform biases the last pitch shown during silence.
+        if self.fallback_range.is_some()
+            && calculate_rms(&self.raw_scratch[self.block * 3 / 4..]) < original_rms * 0.55
+        {
+            return None;
+        }
         let processed_window = std::mem::take(&mut self.processed_scratch);
         let result = self.find_pitch_in_processed_window(&processed_window, original_rms, tuning);
         self.processed_scratch = processed_window;
